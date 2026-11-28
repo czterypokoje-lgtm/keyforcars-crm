@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { usePreviewLanguage } from '../PreviewLanguage';
-import { agendaEntryKind, agendaEntryLabel } from '@/lib/agendaEntryParse';
+import { agendaEntryKind } from '@/lib/agendaEntryParse';
 import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes, isoWeekday } from '@/lib/amsterdamTime';
 import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, calendarText } from './calendarText';
@@ -122,8 +122,9 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
   const events = useMemo(() => [
     ...imported.map((e) => ({
       id: `${EXTERNAL_PREFIX}${e.id}`,
-      // On the tile: the car and the job. Phone, plate and price are in the detail window.
-      title: agendaEntryLabel(e.title, e.all_day),
+      // On the tile: the line exactly as it was typed, so it reads and sorts like the calendar staff know.
+      // The detail window is where it is split into car, plate, phone and price.
+      title: e.title,
       // An all-day entry runs from local midnight to local midnight; the calendar wants plain dates for it.
       ...(e.all_day
         ? { start: amsterdamParts(e.starts_at).day, end: amsterdamParts(e.ends_at).day, allDay: true }
@@ -288,7 +289,8 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
             slotMaxTime={slotBounds.slotMaxTime}
             allDaySlot={importedAllDay}
             navLinks
-            dayMaxEvents={5}
+            // Three lines per day and the rest behind "+n", so a month stays about one screen high.
+            dayMaxEvents={3}
             editable={canEdit}
             eventDurationEditable={false}
             datesSet={(info) => {
