@@ -6,8 +6,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { parseAgendaEntry } from '@/lib/agendaEntryParse';
 import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes } from '@/lib/amsterdamTime';
-import type { WorkshopAppointment, WorkshopSettings } from '@/lib/workshopAgenda';
+import { toE164NL } from '@/lib/phone';
+import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, locale, type CalendarText } from './calendarText';
 
 export const selectClass = 'border-input bg-background h-8 rounded-lg border px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50';
@@ -285,6 +287,54 @@ export function AppointmentDetailDialog({ appointment: a, settings, canEdit, tex
             </DialogFooter>
           </>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** An entry imported from another calendar: shown as it was written, nothing to change. */
+export function ExternalEventDialog({ event, text, english, onClose }: {
+  event: WorkshopExternalEvent; text: CalendarText; english: boolean; onClose: () => void;
+}) {
+  const start = amsterdamParts(event.starts_at);
+  // An all-day entry ends at midnight after its last day.
+  const end = amsterdamParts(event.all_day ? new Date(Date.parse(event.ends_at) - 1) : event.ends_at);
+  const day = (value: string) => new Intl.DateTimeFormat(locale(english), { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`));
+  const when = event.all_day
+    ? `${day(start.day)}${end.day !== start.day ? ` – ${day(end.day)}` : ''} · ${text.allDay}`
+    : `${day(start.day)}, ${start.time}–${end.day !== start.day ? `${day(end.day)} ` : ''}${end.time}`;
+  // The line was typed as one sentence; show its parts apart, and the sentence itself underneath.
+  const parts = parseAgendaEntry(event.title);
+  const split = Boolean(parts.car || parts.phones.length || parts.plates.length || parts.price || parts.notes.length || parts.code);
+  const heading = parts.car ? [parts.car, parts.year].filter(Boolean).join(' ') : (parts.work ?? event.title);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="max-h-[92svh] overflow-y-auto sm:max-w-lg" data-testid="external-event-detail">
+        <DialogHeader>
+          <DialogTitle className="break-words">{heading}</DialogTitle>
+          <DialogDescription>{when}</DialogDescription>
+        </DialogHeader>
+        <dl className="divide-y">
+          {parts.notes.length > 0 && <Row label={text.attention}><span className="font-medium">{parts.notes.join(' · ')}</span></Row>}
+          {parts.car && parts.work && <Row label={text.work}>{parts.work}</Row>}
+          {parts.plates.length > 0 && <Row label={text.plate}><span className="font-mono">{parts.plates.join(', ')}</span></Row>}
+          {parts.phones.length > 0 && <Row label={text.phone}>
+            {parts.phones.map((phone, i) => (
+              <span key={phone}>{i > 0 && ', '}<a className="underline" href={`tel:${toE164NL(phone) ?? phone}`}>{phone}</a></span>
+            ))}
+          </Row>}
+          {parts.price && <Row label={text.price}>{parts.price}</Row>}
+          {event.all_day && parts.time && <Row label={text.timeInText}>{parts.time}</Row>}
+          {parts.code && <Row label={text.marker}>{parts.code}</Row>}
+          {event.location && <Row label={text.location}>{event.location}</Row>}
+          {event.description && <Row label={text.description}><span className="whitespace-pre-wrap">{event.description}</span></Row>}
+          <Row label={text.source}>{text.imported}</Row>
+          {split && <Row label={text.originalText}><span className="text-muted-foreground">{event.title}</span></Row>}
+        </dl>
+        <p className="text-muted-foreground text-xs">{text.importedHint}</p>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>{text.close}</Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
