@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { usePreviewLanguage } from '../PreviewLanguage';
-import { agendaEntryLabel } from '@/lib/agendaEntryParse';
+import { agendaEntryKind, agendaEntryLabel } from '@/lib/agendaEntryParse';
 import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes, isoWeekday } from '@/lib/amsterdamTime';
 import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, calendarText } from './calendarText';
@@ -39,7 +39,18 @@ import { WorkshopSettingsSheet } from './WorkshopSettingsSheet';
 const plugins = [dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin, multiMonthPlugin];
 const TIME_FORMAT = { hour: '2-digit', minute: '2-digit', hour12: false } as const;
 const EXTERNAL_PREFIX = 'ext-';
-const EXTERNAL_COLOR = '#64748b';
+/*
+ * Imported entries are tinted by what they are about, light with dark text, so
+ * a full month stays readable and the real appointments (the calendar's own
+ * solid colour) stand out among them.
+ */
+const KIND_STYLE = {
+  job: { color: '#dbeafe', contrastColor: '#1e3a8a' },
+  off: { color: '#fde68a', contrastColor: '#78350f' },
+  note: { color: '#e5e7eb', contrastColor: '#374151' },
+} as const;
+const IMPORT_NOTE = 'Google Agenda: ';
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 export default function WorkshopCalendar({ initialSettings, canEdit, today: serverToday }: {
   initialSettings: WorkshopSettings | null; canEdit: boolean; today: string;
@@ -97,7 +108,14 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
     const start = Date.parse(a.starts_at);
     return start >= dateInfo.start && start < dateInfo.end;
   }).length;
-  const imported = useMemo(() => (showImported ? loaded.external : []), [showImported, loaded.external]);
+  // An imported line that was also booked as a real appointment (its note starts with the line) is shown once, as the appointment.
+  const imported = useMemo(() => {
+    if (!showImported) return [];
+    const booked = new Set(visible.filter((a) => a.notes?.startsWith(IMPORT_NOTE))
+      .map((a) => `${amsterdamParts(a.starts_at).day}|${oneLine(a.notes!.slice(IMPORT_NOTE.length).split('\n')[0])}`));
+    if (!booked.size) return loaded.external;
+    return loaded.external.filter((e) => !booked.has(`${amsterdamParts(e.starts_at).day}|${oneLine(e.title)}`));
+  }, [showImported, loaded.external, visible]);
   const importedCount = imported.filter((e) => Date.parse(e.ends_at) > dateInfo.start && Date.parse(e.starts_at) < dateInfo.end).length;
   const importedAllDay = imported.some((e) => e.all_day);
 
@@ -109,19 +127,23 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
       // An all-day entry runs from local midnight to local midnight; the calendar wants plain dates for it.
       ...(e.all_day
         ? { start: amsterdamParts(e.starts_at).day, end: amsterdamParts(e.ends_at).day, allDay: true }
-        // 'block': in the month view a timed entry gets the same grey bar as an all-day one, not a bare line of text.
+        // 'block': in the month view a timed entry gets the same bar as an all-day one, not a bare line of text.
         : { start: e.starts_at, end: e.ends_at, display: 'block' }),
-      color: EXTERNAL_COLOR,
+      ...KIND_STYLE[agendaEntryKind(e.title)],
       editable: false,
     })),
     ...visible.map((a) => {
       const service = serviceById.get(a.service_id);
+      const car = [a.vehicle_make, a.vehicle_model].filter(Boolean).join(' ');
+      const who = car || (a.customer_name.startsWith('Onbekend') ? '' : a.customer_name);
       return {
         id: a.id,
-        title: service ? (english ? service.name_en : service.name_nl) : a.customer_name,
+        title: [service ? (english ? service.name_en : service.name_nl) : a.customer_name, service ? who : ''].filter(Boolean).join(' · '),
         start: a.starts_at,
         end: a.ends_at,
-        color: calendarById.get(a.calendar_id)?.color,
+        display: 'block',
+        // Without a colour a block is white text on nothing; the fallback is the default calendar colour of 0104.
+        color: calendarById.get(a.calendar_id)?.color ?? '#2563eb',
         editable: canEdit && ['gepland', 'bevestigd'].includes(a.status),
       };
     }),
@@ -228,6 +250,17 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
           </div>
         </div>
 
+        {imported.length > 0 && (
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs" data-testid="calendar-legend">
+            <span className="flex items-center gap-1.5"><span className="bg-primary size-2.5 rounded-sm" />{text.legendAppointment}</span>
+            {(['job', 'note', 'off'] as const).map((kind) => (
+              <span key={kind} className="flex items-center gap-1.5">
+                <span className="size-2.5 rounded-sm" style={{ backgroundColor: KIND_STYLE[kind].color, outline: `1px solid ${KIND_STYLE[kind].contrastColor}33` }} />
+                {text.legend[kind]}
+              </span>
+            ))}
+          </div>
+        )}
         {!canEdit && <p className="text-muted-foreground border-b px-4 py-2 text-xs">{text.readOnly}</p>}
         {notice && <p role="status" className="border-b px-4 py-2 text-sm">{notice}</p>}
         {status === 'error' && (
@@ -255,7 +288,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
             slotMaxTime={slotBounds.slotMaxTime}
             allDaySlot={importedAllDay}
             navLinks
-            dayMaxEvents
+            dayMaxEvents={5}
             editable={canEdit}
             eventDurationEditable={false}
             datesSet={(info) => {

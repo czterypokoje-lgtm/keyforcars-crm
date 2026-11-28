@@ -2,7 +2,7 @@
 //   node --test tests/unit/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agendaEntryLabel, parseAgendaEntry } from '../../src/lib/agendaEntryParse.ts';
+import { agendaEntryKind, agendaEntryLabel, parseAgendaEntry } from '../../src/lib/agendaEntryParse.ts';
 
 test('the newer way of writing: marker, car, plate, job, phone and a starred note', () => {
   assert.deepEqual(parseAgendaEntry('(R) Ford Transit Custom (VHD-65-G) - remote kijken waarom niet werkt. Geen diagnose/uitleeskosten betaald de vorige keer / 0612345678 *laat auto dag staan*'), {
@@ -67,6 +67,18 @@ test('a line without anything recognisable comes back whole', () => {
   assert.deepEqual(parseAgendaEntry('bak buiten zetten'), { code: null, car: null, year: null, plates: [], phones: [], price: null, time: null, notes: [], work: 'bak buiten zetten' });
   assert.equal(parseAgendaEntry('Rene vrij').work, 'Rene vrij');
   assert.equal(parseAgendaEntry('').work, null);
+});
+
+test('the kind of a line: work on a car, time off, or another note', () => {
+  assert.equal(agendaEntryKind('(M) VW Tiguan (P-992-FT) - sleutel ab / 0612345678'), 'job');
+  assert.equal(agendaEntryKind('sleutel ophalen 0612345678'), 'job', 'a phone number means a customer');
+  assert.equal(agendaEntryKind('Rene vrij'), 'off');
+  assert.equal(agendaEntryKind('Kerstvakantie'), 'off');
+  assert.equal(agendaEntryKind('meivakantie'), 'off');
+  assert.equal(agendaEntryKind('Gesloten'), 'off');
+  assert.equal(agendaEntryKind('Kantoor'), 'note');
+  assert.equal(agendaEntryKind('bak buiten zetten'), 'note');
+  assert.equal(agendaEntryKind('vrijdag bellen'), 'note', '"vrij" inside another word is not time off');
 });
 
 test('the tile label shows the car and the job, never the phone or the plate', () => {

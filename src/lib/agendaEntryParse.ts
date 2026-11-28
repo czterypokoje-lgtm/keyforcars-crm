@@ -196,6 +196,19 @@ export function parseAgendaEntry(title: string): AgendaEntryParts {
   return parts;
 }
 
+export type AgendaEntryKind = 'job' | 'off' | 'note';
+const TIME_OFF = /(?<![\p{L}])(vrij|vakantie|verlof|ziek|gesloten|dicht|afwezig|feestdag|kerst|pasen|pinksteren|hemelvaart|koningsdag)(?![\p{L}])|vakantie/iu;
+
+/**
+ * What a line is about, for its colour in the calendar: work on a car (a car, a
+ * plate or a phone number is named), time off or a closed day, or any other note.
+ */
+export function agendaEntryKind(title: string): AgendaEntryKind {
+  const p = parseAgendaEntry(title);
+  if (p.car || p.plates.length || p.phones.length) return 'job';
+  return TIME_OFF.test(title) ? 'off' : 'note';
+}
+
 /** A short line for a calendar tile: the car and the job, without phone numbers or plates. */
 export function agendaEntryLabel(title: string, withTime = false): string {
   const p = parseAgendaEntry(title);
