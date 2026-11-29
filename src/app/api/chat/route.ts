@@ -1,5 +1,5 @@
 import { after } from 'next/server';
-import { getKfcChatProducts } from '@/lib/kfcChat/catalog';
+import { getKfcChatProducts, warmKfcChatCatalogue } from '@/lib/kfcChat/catalog';
 import { supabaseStore } from '@/lib/kfcChat/store';
 import { supabaseKnowledge } from '@/lib/kfcChat/knowledge';
 import { callAnthropic } from '@/lib/kfcChat/anthropic';
@@ -24,6 +24,9 @@ import type { ToolDeps } from '@/lib/kfcChat/tools';
  */
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+// Both shops' catalogues start loading as soon as this server instance does (they take ~15 s).
+if (process.env.CHAT_AGENT_ENABLED === '1') warmKfcChatCatalogue();
 
 // One reader for all requests of this server instance: it keeps the rows for five minutes.
 const knowledge = supabaseKnowledge(process.env);

@@ -12,7 +12,8 @@
     "test:erp": "node --test --env-file=.env.local \"tests/erp/*.test.mjs\"",
     "test:unit": "node --test \"tests/unit/*.test.mjs\"",
     "test:pglite": "node --test \"tests/pglite/*.test.mjs\"",
-    "kfc:bundle": "node scripts/build-kfc-migration-bundle.mjs"
+    "kfc:bundle": "node scripts/build-kfc-migration-bundle.mjs",
+    "kfc:chat-catalog": "node node_modules/jiti/lib/jiti-cli.mjs scripts/build-kfc-chat-catalog.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

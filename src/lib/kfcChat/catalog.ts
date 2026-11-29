@@ -325,29 +325,49 @@ const priceOf = (p: StoreProduct | undefined): number | null => {
 };
 
 /**
- * One chat product. `trade` is the keyforcars.nl product (texts, fitment);
- * `consumer` is the same SKU on klapsleutels.nl, if it is there (price, link).
+ * One article as both shops know it, before choosing a shop: the fitment and
+ * specs parsed from the keyforcars.nl texts, and the klapsleutels.nl price and
+ * link for the same SKU. This is what the snapshot file holds.
  */
-export function toChatProduct(trade: StoreProduct, consumer: StoreProduct | undefined, site: ChatSite, thisYear = new Date().getFullYear()): ChatProduct {
+export interface CatalogueRecord {
+  sku: string;
+  slug: string;
+  title: string;
+  tradeUrl: string;
+  tradeInStock: boolean;
+  consumerSlug: string | null;
+  consumerUrl: string | null;
+  consumerInStock: boolean;
+  /** Consumer price incl. btw, or null. */
+  price: number | null;
+  category: string | null;
+  buttons: number | null;
+  makes: string[];
+  fitment: Fitment[];
+  chip: string | null;
+  blade: string | null;
+  frequency: string | null;
+  image: string | null;
+}
+
+/** `trade` is the keyforcars.nl product (texts, fitment); `consumer` is the same SKU on klapsleutels.nl, if it is there. */
+export function toRecord(trade: StoreProduct, consumer: StoreProduct | undefined, thisYear = new Date().getFullYear()): CatalogueRecord {
   const title = htmlToText(trade.name).trim();
   const text = `${htmlToText(trade.short_description)}\n${htmlToText(trade.description)}`;
   const makes = [...new Set((trade.categories ?? []).map((c) => makeFromCategory(htmlToText(c.name))).filter((m): m is string => Boolean(m)))];
   const category = categoryOf(title, [...(trade.categories ?? []), ...(consumer?.categories ?? [])].map((c) => htmlToText(c.name)));
   const specs = parseSpecs(title, text);
-  const onTrade = site === 'keyforcars';
-  const shown = onTrade ? trade : consumer;
   return {
     sku: trade.sku,
     slug: trade.slug,
-    urlSlug: (shown ?? trade).slug,
-    titleNl: title,
-    price: onTrade ? null : priceOf(consumer),
-    priceHidden: onTrade,
-    inStock: onTrade ? trade.is_in_stock !== false : Boolean(consumer && consumer.is_in_stock !== false),
-    url: (shown ?? trade).permalink,
+    title,
+    tradeUrl: trade.permalink,
+    tradeInStock: trade.is_in_stock !== false,
+    consumerSlug: consumer?.slug ?? null,
     consumerUrl: consumer?.permalink ?? null,
+    consumerInStock: Boolean(consumer && consumer.is_in_stock !== false),
+    price: priceOf(consumer),
     category,
-    keyType: category ? KEY_TYPE_LABEL[category] ?? null : null,
     buttons: specs.buttons,
     makes,
     fitment: parseFitmentLines(text, makes, thisYear),
@@ -355,65 +375,133 @@ export function toChatProduct(trade: StoreProduct, consumer: StoreProduct | unde
     blade: specs.blade,
     frequency: specs.frequency,
     image: trade.images?.[0]?.thumbnail ?? trade.images?.[0]?.src ?? null,
-    pro: category === 'gereedschap',
   };
+}
+
+export function buildRecords(trade: StoreProduct[], consumer: StoreProduct[], thisYear = new Date().getFullYear()): CatalogueRecord[] {
+  const bySku = new Map(consumer.filter((p) => p.sku).map((p) => [p.sku.trim().toUpperCase(), p]));
+  return trade.map((p) => toRecord(p, p.sku ? bySku.get(p.sku.trim().toUpperCase()) : undefined, thisYear));
+}
+
+/** The article as the chat shows it on one shop: price and link follow the shop. */
+export function forSite(r: CatalogueRecord, site: ChatSite): ChatProduct {
+  const onTrade = site === 'keyforcars';
+  return {
+    sku: r.sku,
+    slug: r.slug,
+    urlSlug: onTrade ? r.slug : r.consumerSlug ?? r.slug,
+    titleNl: r.title,
+    price: onTrade ? null : r.price,
+    priceHidden: onTrade,
+    inStock: onTrade ? r.tradeInStock : r.consumerInStock,
+    url: onTrade ? r.tradeUrl : r.consumerUrl ?? r.tradeUrl,
+    consumerUrl: r.consumerUrl,
+    category: r.category,
+    keyType: r.category ? KEY_TYPE_LABEL[r.category] ?? null : null,
+    buttons: r.buttons,
+    makes: r.makes,
+    fitment: r.fitment,
+    chip: r.chip,
+    blade: r.blade,
+    frequency: r.frequency,
+    image: r.image,
+    pro: r.category === 'gereedschap',
+  };
+}
+
+/** Kept for the check scripts: one product for one shop, straight from the Store API rows. */
+export function toChatProduct(trade: StoreProduct, consumer: StoreProduct | undefined, site: ChatSite, thisYear = new Date().getFullYear()): ChatProduct {
+  return forSite(toRecord(trade, consumer, thisYear), site);
 }
 
 /* ── loading ──────────────────────────────────────────────────────────── */
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 40;
+const PARALLEL = 4;
 const TTL_MS = 60 * 60_000;
 
-async function loadShop(origin: string): Promise<StoreProduct[]> {
-  const all: StoreProduct[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await fetch(`${origin}/wp-json/wc/store/v1/products?per_page=${PAGE_SIZE}&page=${page}`, {
+/* The trade shop's texts carry the fitment; from the consumer shop only price, link and stock are needed. */
+const TRADE_FIELDS = 'id,name,slug,sku,permalink,short_description,description,is_in_stock,categories,images';
+const CONSUMER_FIELDS = 'id,name,slug,sku,permalink,is_in_stock,prices,categories';
+
+/**
+ * Every product of one shop. A page takes 2–5 s on these shops and the whole
+ * catalogue 45 s or more, even in parallel (measured 29 Nov 2026): far too slow
+ * for a chat request, which is why requests read the snapshot and this only
+ * ever runs in the background (and in scripts/build-kfc-chat-catalog.mts).
+ */
+export async function loadShop(origin: string, fields: string): Promise<StoreProduct[]> {
+  const get = async (page: number) => {
+    const res = await fetch(`${origin}/wp-json/wc/store/v1/products?per_page=${PAGE_SIZE}&page=${page}&_fields=${fields}`, {
       headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(20_000),
-      next: { revalidate: 3600 },
+      signal: AbortSignal.timeout(60_000),
+      cache: 'no-store',
     });
     if (!res.ok) throw new Error(`store_api_${res.status}`);
     const batch = (await res.json()) as StoreProduct[];
-    if (!Array.isArray(batch) || !batch.length) break;
-    all.push(...batch);
-    if (page >= Number(res.headers.get('x-wp-totalpages') ?? page)) break;
-  }
-  return all;
+    return { batch: Array.isArray(batch) ? batch : [], pages: Number(res.headers.get('x-wp-totalpages') ?? 1) || 1 };
+  };
+  const first = await get(1);
+  const pages = Math.min(first.pages, MAX_PAGES);
+  const rest: StoreProduct[][] = [];
+  const queue = Array.from({ length: pages - 1 }, (_, i) => i + 2);
+  await Promise.all(
+    Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
+      for (let page = queue.shift(); page !== undefined; page = queue.shift()) rest[page] = (await get(page)).batch;
+    }),
+  );
+  return [...first.batch, ...rest.flat()];
 }
 
-let cached: { at: number; trade: StoreProduct[]; consumer: StoreProduct[] } | null = null;
-let loading: Promise<{ trade: StoreProduct[]; consumer: StoreProduct[] }> | null = null;
+export async function loadRecordsLive(): Promise<CatalogueRecord[]> {
+  const [trade, consumer] = await Promise.all([
+    loadShop(SITES.keyforcars.origin, TRADE_FIELDS),
+    loadShop(SITES.klapsleutels.origin, CONSUMER_FIELDS),
+  ]);
+  if (trade.length < 100) throw new Error(`trade_shop_only_${trade.length}`); // a broken answer must not replace a good catalogue
+  return buildRecords(trade, consumer);
+}
 
-/** Both shops, at most once an hour per server instance. A failed refresh keeps the last good copy. */
-async function loadBoth() {
-  if (cached && Date.now() - cached.at < TTL_MS) return cached;
-  loading ??= Promise.all([loadShop(SITES.keyforcars.origin), loadShop(SITES.klapsleutels.origin)])
-    .then(([trade, consumer]) => {
-      cached = { at: Date.now(), trade, consumer };
-      return cached;
+/*
+ * What a chat request uses: the newest catalogue this server instance has,
+ * starting from the snapshot shipped with the build (catalog-snapshot.json,
+ * made by `npm run kfc:chat-catalog`). When it is older than an hour, a fresh
+ * copy is loaded in the background; the request never waits for the shops.
+ */
+let current: { at: number; records: CatalogueRecord[] } | null = null;
+let refreshing: Promise<void> | null = null;
+
+async function snapshot(): Promise<{ at: number; records: CatalogueRecord[] }> {
+  const file = (await import('./catalog-snapshot.json')).default as unknown as { builtAt: string; records: CatalogueRecord[] };
+  return { at: Date.parse(file.builtAt) || 0, records: file.records };
+}
+
+function refresh(): void {
+  refreshing ??= loadRecordsLive()
+    .then((records) => {
+      current = { at: Date.now(), records };
+      built.clear();
     })
-    .catch((err) => {
-      console.error('kfc chat catalogue: loading the shops failed:', err instanceof Error ? err.message : err);
-      if (cached) return cached;
-      throw err;
-    })
+    .catch((err) => console.error('kfc chat catalogue: refreshing from the shops failed:', err instanceof Error ? err.message : err))
     .finally(() => {
-      loading = null;
+      refreshing = null;
     });
-  return loading;
 }
 
-const built = new Map<string, ChatProduct[]>();
+const built = new Map<ChatSite, ChatProduct[]>();
 
 export async function getKfcChatProducts(site: ChatSite): Promise<ChatProduct[]> {
-  const both = await loadBoth();
-  const key = `${site}:${(both as { at?: number }).at ?? 0}`;
-  const hit = built.get(key);
+  current ??= await snapshot();
+  if (Date.now() - current.at > TTL_MS) refresh();
+  const hit = built.get(site);
   if (hit) return hit;
-  const bySku = new Map(both.consumer.filter((p) => p.sku).map((p) => [p.sku.trim().toUpperCase(), p]));
-  const products = both.trade.map((p) => toChatProduct(p, p.sku ? bySku.get(p.sku.trim().toUpperCase()) : undefined, site));
-  for (const k of built.keys()) if (k.startsWith(`${site}:`)) built.delete(k);
-  built.set(key, products);
+  const products = current.records.map((r) => forSite(r, site));
+  built.set(site, products);
   return products;
+}
+
+/** Start a background refresh when a server instance starts, so prices and stock are current within a minute. */
+export function warmKfcChatCatalogue(): void {
+  refresh();
 }
