@@ -13,10 +13,12 @@ import { KEY_TYPES, euros, pickPrice, priceSentence, type KeyType, type MissingP
 import type { PriceListView, PriceMiss } from '@/lib/workshopPrices';
 import { usePreviewLanguage } from '../../PreviewLanguage';
 import { selectClass } from '../AppointmentDialogs';
+import BrandGrid from './BrandGrid';
 
 /* NL/EN copy. Follows the panel's PreviewLanguage switch, like the calendar. */
 const nl = {
   title: 'Prijslijst werkplaats', back: 'Agenda', add: 'Prijs toevoegen', answers: 'Antwoorden',
+  perMake: 'Per merk', asList: 'Lijst', viewAs: 'Weergave',
   search: 'Zoek merk of model', nothingFound: 'Niets gevonden.',
   vatAll: (n: number) => `Btw voor ${n} ${n === 1 ? 'voorstel' : 'voorstellen'} zonder btw-keuze:`,
   confirmShown: (n: number) => `Bevestig ${n} getoonde ${n === 1 ? 'voorstel' : 'voorstellen'}`,
@@ -51,6 +53,7 @@ const nl = {
 };
 const en: typeof nl = {
   title: 'Workshop Price List', back: 'Calendar', add: 'Add Price', answers: 'Answers',
+  perMake: 'Per make', asList: 'List', viewAs: 'View',
   search: 'Search make or model', nothingFound: 'Nothing found.',
   vatAll: (n) => `VAT for ${n} ${n === 1 ? 'proposal' : 'proposals'} without a VAT choice:`,
   confirmShown: (n) => `Confirm ${n} shown ${n === 1 ? 'proposal' : 'proposals'}`,
@@ -109,6 +112,7 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
   const t = english ? en : nl;
   const [view, setView] = useState(initial);
   const [failed, setFailed] = useState(false);
+  const [mode, setMode] = useState<'merk' | 'lijst'>('merk');
   const [showRetired, setShowRetired] = useState(false);
   const [search, setSearch] = useState('');
   const [form, setForm] = useState<Form | null>(null);
@@ -223,16 +227,26 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span data-testid="price-counts">{t.counts(confirmed.length, proposals)}</span>
-        <Input className="h-8 w-56" type="search" placeholder={t.search} aria-label={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="flex rounded-md border p-0.5" role="group" aria-label={t.viewAs}>
+          {(['merk', 'lijst'] as const).map((m) => (
+            <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)} data-testid={`price-view-${m}`}
+              className={`rounded px-2.5 py-1 ${mode === m ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
+              {m === 'merk' ? t.perMake : t.asList}
+            </button>
+          ))}
+        </div>
+        {mode === 'lijst' && <Input className="h-8 w-56" type="search" placeholder={t.search} aria-label={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />}
         {confirmable.length > 0 && (
           <Button size="sm" variant="outline" disabled={busy} data-testid="price-confirm-shown"
             onClick={() => { if (window.confirm(t.confirmShownAsk(confirmable.length))) void send({ confirm_ids: confirmable.map((r) => r.id) }); }}>
             {t.confirmShown(confirmable.length)}
           </Button>
         )}
-        <label className="text-muted-foreground ml-auto flex items-center gap-1.5">
-          <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />{t.showRetired}
-        </label>
+        {mode === 'lijst' && (
+          <label className="text-muted-foreground ml-auto flex items-center gap-1.5">
+            <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />{t.showRetired}
+          </label>
+        )}
       </div>
 
       {withoutVat > 0 && (
@@ -243,10 +257,12 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
         </div>
       )}
 
-      {view.ready && !view.prices.length && <p className="text-muted-foreground text-sm">{t.empty}</p>}
-      {view.prices.length > 0 && !groups.length && <p className="text-muted-foreground text-sm">{t.nothingFound}</p>}
+      {view.ready && mode === 'merk' && <BrandGrid view={view} english={english} busy={busy} send={send} onMore={(row) => open(formOf(row))} />}
 
-      {groups.length > 0 && (
+      {mode === 'lijst' && view.ready && !view.prices.length && <p className="text-muted-foreground text-sm">{t.empty}</p>}
+      {mode === 'lijst' && view.prices.length > 0 && !groups.length && <p className="text-muted-foreground text-sm">{t.nothingFound}</p>}
+
+      {mode === 'lijst' && groups.length > 0 && (
         <div className="overflow-x-auto rounded-lg border" data-testid="price-table">
           <Table>
             <TableHeader>

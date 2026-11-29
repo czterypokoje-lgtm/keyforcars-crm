@@ -41,6 +41,9 @@ const MAKE_ALIASES: Record<string, string> = {
 /** "VW", "Volkswagen" and "Mercedes-Benz", "mercedes" compare equal. */
 export const makeKey = (make: string): string => { const p = plain(make); return MAKE_ALIASES[p] ?? p; };
 
+/** How a make or model is compared: "C-Klasse" and "c klasse" are the same. */
+export const carKey = (name: string): string => plain(name);
+
 /** A row for "Golf" also covers "Golf 7"; a row for "C" does not cover "CLA". */
 const coversModel = (rowModel: string, asked: string[]) => words(rowModel).every((w) => asked.includes(w));
 
@@ -69,6 +72,8 @@ export function keyTypeFrom(input: unknown): KeyType | null {
 
 const specificity = (r: PriceRow) => (r.model ? 8 : 0) + (r.make ? 4 : 0) + (r.key_type ? 2 : 0) + (r.from_year != null || r.to_year != null ? 1 : 0);
 const span = (r: PriceRow) => (r.to_year ?? 2100) - (r.from_year ?? 1950);
+/** "Golf Plus" says more about the car than "Golf": between two model rows that fit, the longer name wins. */
+const modelWords = (r: PriceRow) => (r.model ? words(r.model).length : 0);
 
 /**
  * `rows` are the rows the caller may use: the agent passes confirmed rows only.
@@ -93,7 +98,7 @@ export function pickPrice(rows: PriceRow[], q: PriceQuestion): PriceAnswer {
     return { result: 'need_info', missing, keyTypes: KEY_TYPES.filter((k) => possible.some((r) => r.key_type === k)) };
   }
   if (!possible.length) return { result: 'no_price' };
-  const [row] = [...possible].sort((a, b) => specificity(b) - specificity(a) || span(a) - span(b) || a.id.localeCompare(b.id));
+  const [row] = [...possible].sort((a, b) => specificity(b) - specificity(a) || modelWords(b) - modelWords(a) || span(a) - span(b) || a.id.localeCompare(b.id));
   return { result: 'price', row };
 }
 
