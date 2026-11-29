@@ -48,10 +48,10 @@ WPCode → Footer (ya da WPBakery → Raw HTML):
 <script src="https://<CRM>/embed/kfc-chat.js" defer></script>
 ```
 
-`<CRM>` = KeyForCars CRM adresi. Renk: `data-color="#e30613"`. Önbellek eklentisi script'leri birleştiriyorsa bu adresi
+`<CRM>` = KeyForCars CRM adresi. Vurgu rengi: `data-accent="#F48C19"` (varsayılan zaten bu turuncu). Önbellek eklentisi script'leri birleştiriyorsa bu adresi
 hariç tutun (widget API adresini script'in kendi adresinden okur).
 
-Mevcut WP WhatsApp Chat butonu sağ altta aynı yerde; ikisi üst üste gelirse WhatsApp butonunu sola alın.
+Chat butonu WP WhatsApp Chat butonunun (.qlwapp__button) üstüne kendiliğinden yerleşir. Telefonda tam ekran açılır.
 
 ### 3. Test
 

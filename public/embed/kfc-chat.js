@@ -1,15 +1,20 @@
 /*
- * Key For Cars webshop chat \u2014 the widget for the WooCommerce shops
- * (keyforcars.nl, klapsleutels.nl). One line in WordPress (WPBakery "Raw HTML"
- * or WPCode footer):
+ * Key For Cars webshop chat - the widget for the WooCommerce shops
+ * (keyforcars.nl, klapsleutels.nl). One line in WordPress (WPCode footer):
  *
- *   <script src="https://<CRM>/embed/kfc-chat.js" defer></script>
+ *   <script src="https://keyforcars-crm.vercel.app/embed/kfc-chat.js" defer></script>
  *
- * Optional: data-color="#e30613" on the script tag. The API is the script's own
- * origin (/api/chat, /api/chat/contact). Runs in a Shadow DOM so the shop theme
- * cannot restyle it. The conversation lives in sessionStorage only: closing the
- * tab ends it. All text from the server is put in with textContent, never as
- * HTML (only **bold** is turned into <strong>, after escaping).
+ * Optional on the script tag: data-accent="#F48C19" (default: the shop's orange).
+ * The API is the script's own origin (/api/chat, /api/chat/contact).
+ *
+ * Looks like the shop it sits on: the page's own font (Exo), the black header
+ * and orange accent of both shops. The launcher stacks above the WhatsApp
+ * button (WP WhatsApp Chat, .qlwapp__button) instead of covering it. Phones get
+ * a full-screen sheet with 16px inputs (no iOS zoom) and safe-area padding.
+ *
+ * Shadow DOM, so the theme cannot restyle it. The conversation lives in
+ * sessionStorage only. Text from the server is set with textContent, never as
+ * HTML; only **bold** becomes <strong>. Links only to the two shops.
  */
 (function () {
   if (window.__kfcChat) return;
@@ -17,81 +22,227 @@
 
   var script = document.currentScript || document.querySelector('script[src*="kfc-chat.js"]');
   var API = new URL(script.src).origin;
-  var COLOR = (script.getAttribute('data-color') || '#e30613').replace(/[^#0-9a-fA-F]/g, '').slice(0, 7) || '#e30613';
-  var STORE = 'kfc-chat-v1';
+  var ACCENT = /^#[0-9a-fA-F]{6}$/.test(script.getAttribute('data-accent') || '') ? script.getAttribute('data-accent') : '#F48C19';
+  var STORE = 'kfc-chat-v2';
   var MAX_TURNS = 12;
+  var PHONE = '072-5723101';
+  var PHONE_TEL = '+31725723101';
 
-  var state = load() || { id: newId(), messages: [], extras: {} };
+  var state = load() || fresh();
+  var busy = false;
+  var failed = false;
+  var expanded = {};
 
+  function fresh() { return { id: newId(), messages: [], extras: {} }; }
   function newId() {
-    var u = crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return ((Math.random() * 16) | 0).toString(16); });
+    var u = window.crypto && crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return ((Math.random() * 16) | 0).toString(16); });
     return 'web-' + u.toLowerCase();
   }
   function load() {
     try {
       var s = JSON.parse(sessionStorage.getItem(STORE) || 'null');
-      return s && Array.isArray(s.messages) && typeof s.id === 'string' ? Object.assign({ extras: {} }, s) : null;
+      return s && Array.isArray(s.messages) && typeof s.id === 'string' ? { id: s.id, messages: s.messages, extras: s.extras || {} } : null;
     } catch (e) { return null; }
   }
   function save() { try { sessionStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { /* private mode */ } }
 
-  /* \u2500\u2500 DOM \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
+  /* \u2500\u2500 icons (inline SVG, stroke = currentColor) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
+
+  var I = {
+    chat: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
+    key: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3m-3 3 2 2m-5 1 2 2"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    reset: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+    send: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+    help: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9.2 9a3 3 0 1 1 4.3 2.7c-.9.4-1.5 1.1-1.5 2.1V15"/><path d="M12 18.5v.01"/></svg>',
+    chevron: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    phone: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
+    mail: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>',
+  };
+
+  /* \u2500\u2500 host and styles \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
 
   var host = document.createElement('div');
   host.setAttribute('data-kfc-chat', '');
+  var pageFont = '';
+  try { pageFont = getComputedStyle(document.body).fontFamily || ''; } catch (e) { /* ignore */ }
+  host.style.setProperty('--kfc-font', pageFont ? pageFont + ', system-ui, sans-serif' : 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif');
+  host.style.setProperty('--kfc-accent', ACCENT);
   document.body.appendChild(host);
   var root = host.attachShadow({ mode: 'open' });
 
-  var css = '' +
-    ':host{all:initial}*{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}' +
-    '.btn{position:fixed;right:20px;bottom:20px;z-index:2147483000;background:' + COLOR + ';color:#fff;border:0;border-radius:999px;padding:13px 18px;font-size:15px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25);cursor:pointer;display:flex;gap:8px;align-items:center}' +
-    '.panel{position:fixed;right:20px;bottom:20px;z-index:2147483001;width:380px;max-width:calc(100vw - 24px);height:600px;max-height:calc(100vh - 40px);background:#fff;border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.3);display:none;flex-direction:column;overflow:hidden;color:#1a1a1a}' +
-    '.panel.open{display:flex}' +
-    '.head{background:' + COLOR + ';color:#fff;padding:12px 14px;display:flex;align-items:center;justify-content:space-between}' +
-    '.head b{font-size:15px}.head small{display:block;opacity:.85;font-size:12px}' +
-    '.x{background:transparent;border:0;color:#fff;font-size:22px;cursor:pointer;line-height:1}' +
-    '.log{flex:1;overflow-y:auto;padding:12px;background:#f6f6f7;display:flex;flex-direction:column;gap:8px}' +
-    '.m{max-width:85%;padding:9px 12px;border-radius:12px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}' +
-    '.m.a{background:#fff;border:1px solid #e4e4e7;align-self:flex-start}.m.u{background:' + COLOR + ';color:#fff;align-self:flex-end}' +
-    '.cards{display:flex;flex-direction:column;gap:6px;align-self:stretch}' +
-    '.card{display:flex;gap:10px;background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:8px;text-decoration:none;color:inherit}' +
-    '.card img{width:56px;height:56px;object-fit:contain;flex:none;border-radius:6px;background:#fafafa}' +
-    '.card .t{font-size:13px;font-weight:600;line-height:1.3}.card .p{font-size:13px;margin-top:3px}' +
-    '.fit{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;margin-top:4px}.fit.ok{background:#e7f6ec;color:#17652f}.fit.chk{background:#fff4e0;color:#8a5300}' +
-    '.alt{font-size:12px;margin-top:3px}.alt a{color:' + COLOR + '}' +
-    '.box{background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:10px;font-size:13px;align-self:stretch}' +
-    '.box a{color:' + COLOR + ';font-weight:600}' +
-    '.box input{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px;font-size:14px;margin:6px 0}' +
-    '.box button,.send{background:' + COLOR + ';color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}' +
-    '.plate{display:flex;gap:6px;margin-top:6px}.plate input{flex:1;text-transform:uppercase;background:#ffcc00;border:2px solid #222;border-radius:6px;font-weight:700;font-size:16px;padding:6px 8px;text-align:center;letter-spacing:1px;margin:0}' +
-    '.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{background:#fff;border:1px solid #d4d4d8;border-radius:999px;padding:5px 10px;font-size:12px;cursor:pointer}' +
-    '.foot{border-top:1px solid #e4e4e7;padding:8px;display:flex;gap:6px;background:#fff}' +
-    '.foot input{flex:1;border:1px solid #d4d4d8;border-radius:8px;padding:9px;font-size:14px}' +
-    '.note{font-size:11px;color:#71717a;padding:0 10px 8px;background:#fff}' +
-    '.typing{font-size:13px;color:#71717a;align-self:flex-start}';
+  var css = [
+    ':host{all:initial;--ink:#111214;--ink-2:#3f434a;--muted:#6b7079;--line:#e6e7ea;--soft:#f5f5f6;--ok:#1f7a3a;--ok-bg:#e8f5ec;--warn:#8a5200;--warn-bg:#fff3e0;--lift:24px}',
+    '*,*::before,*::after{box-sizing:border-box}',
+    '.root{font-family:var(--kfc-font);color:var(--ink);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}',
+    'button,input{font:inherit;color:inherit}',
+    'button{cursor:pointer}',
+    ':focus-visible{outline:2px solid var(--kfc-accent);outline-offset:2px}',
 
-  root.innerHTML = '<style>' + css + '</style>' +
-    '<button class="btn" type="button" aria-label="Open de chat"><span>\uD83D\uDCAC</span><span>Hulp nodig?</span></button>' +
-    '<div class="panel" role="dialog" aria-label="Key For Cars assistent">' +
-    '<div class="head"><div><b>Key For Cars assistent</b><small>AI-assistent \u00B7 antwoordt direct</small></div><button class="x" type="button" aria-label="Sluiten">\u00D7</button></div>' +
+    /* launcher */
+    '.launch{position:fixed;right:20px;bottom:var(--lift);z-index:2147483000;display:flex;align-items:center;gap:10px;height:48px;padding:0 18px 0 14px;border:0;border-radius:999px;background:var(--ink);color:#fff;font-weight:600;font-size:15px;letter-spacing:.1px;box-shadow:0 8px 24px rgba(17,18,20,.28),0 2px 6px rgba(17,18,20,.18);transition:transform .15s ease,box-shadow .15s ease}',
+    '.launch:hover{transform:translateY(-1px);box-shadow:0 12px 28px rgba(17,18,20,.32),0 2px 6px rgba(17,18,20,.2)}',
+    '.launch .dot{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--kfc-accent);color:#111}',
+    '.launch[hidden]{display:none}',
+    '.launch .m{display:none;place-items:center}.launch .m svg{width:26px;height:26px}',
+
+    /* panel */
+    '.panel{position:fixed;right:20px;bottom:20px;z-index:2147483001;width:392px;height:min(640px,calc(100vh - 40px));display:flex;flex-direction:column;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 24px 64px rgba(17,18,20,.28),0 4px 12px rgba(17,18,20,.12);opacity:0;transform:translateY(12px) scale(.98);transform-origin:bottom right;pointer-events:none;transition:opacity .18s ease,transform .18s ease}',
+    '.panel.open{opacity:1;transform:none;pointer-events:auto}',
+    '.head{display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px;background:var(--ink);color:#fff}',
+    '.avatar{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:var(--kfc-accent);color:#111}',
+    '.who{flex:1;min-width:0}',
+    '.who b{display:block;font-size:15.5px;font-weight:700;letter-spacing:.1px}',
+    '.who span{display:flex;align-items:center;gap:6px;font-size:12.5px;color:rgba(255,255,255,.72);white-space:nowrap}',
+    '.who span::before{content:"";width:7px;height:7px;border-radius:50%;background:#3ccf6e;box-shadow:0 0 0 3px rgba(60,207,110,.18)}',
+    '.icon{display:grid;place-items:center;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:rgba(255,255,255,.8)}',
+    '.icon:hover{background:rgba(255,255,255,.1);color:#fff}',
+
+    '.log{position:relative;flex:1;overflow-y:auto;overscroll-behavior:contain;padding:18px 16px 8px;display:flex;flex-direction:column;gap:10px;scroll-behavior:smooth}',
+    '.msg{max-width:88%;padding:10px 13px;border-radius:14px;font-size:14.5px;white-space:pre-wrap;overflow-wrap:anywhere}',
+    '.msg.bot{align-self:flex-start;background:var(--soft);color:var(--ink);border-bottom-left-radius:4px}',
+    '.msg.me{align-self:flex-end;background:var(--ink);color:#fff;border-bottom-right-radius:4px}',
+    '.msg strong{font-weight:700}',
+
+    /* empty state */
+    '.hero{padding:6px 2px 4px}',
+    '.hero h2{margin:0 0 4px;font-size:19px;line-height:1.25;font-weight:700;letter-spacing:-.1px}',
+    '.hero p{margin:0 0 14px;color:var(--muted);font-size:14px}',
+    '.plate{display:flex;align-items:stretch;height:52px;border:2px solid var(--ink);border-radius:8px;overflow:hidden;background:#f7c600;box-shadow:0 1px 0 rgba(0,0,0,.04)}',
+    '.plate:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--kfc-accent) 45%,transparent)}',
+    '.eu{flex:none;width:34px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding-bottom:6px;background:#1f4aa8;color:#fff;font-size:12px;font-weight:700;letter-spacing:.5px}',
+    '.eu i{display:block;width:14px;height:14px;margin-bottom:5px;border-radius:50%;border:1.5px dotted #f7c600}',
+    '.plate input{flex:1;min-width:0;border:0;background:transparent;padding:0 10px;font-size:22px;font-weight:800;letter-spacing:2px;text-transform:uppercase;text-align:center;color:#111;font-family:"Kenteken","Arial Narrow",Arial,sans-serif;outline:none}',
+    '.plate input::placeholder{color:rgba(17,17,17,.35)}',
+    '.plate button{flex:none;border:0;padding:0 16px;background:var(--ink);color:#fff;font-weight:600;font-size:14.5px}',
+    '.plate button:hover{background:#000}',
+    '.or{margin:16px 0 8px;font-size:12.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:600}',
+    '.chips{display:flex;flex-wrap:wrap;gap:8px}',
+    '.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 12px;font-size:13.5px;color:var(--ink-2);transition:border-color .12s ease,color .12s ease}',
+    '.chip:hover{border-color:var(--kfc-accent);color:var(--ink)}',
+
+    /* product cards */
+    '.cards{display:flex;flex-direction:column;gap:8px;align-self:stretch}',
+    '.card{display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--line);border-radius:12px;background:#fff;color:inherit;text-decoration:none;transition:border-color .12s ease,box-shadow .12s ease}',
+    'a.card:hover{border-color:#cfd1d6;box-shadow:0 4px 14px rgba(17,18,20,.07)}',
+    '.thumb{flex:none;width:60px;height:60px;border-radius:8px;background:var(--soft);display:grid;place-items:center;overflow:hidden;color:#b4b7bd}',
+    '.thumb img{width:100%;height:100%;object-fit:contain;mix-blend-mode:multiply}',
+    '.info{flex:1;min-width:0}',
+    '.title{font-size:13.5px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
+    '.meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:6px}',
+    '.price{font-size:15px;font-weight:700}',
+    '.price.hidden{font-size:12.5px;font-weight:600;color:var(--muted)}',
+    '.fit{display:inline-flex;align-items:center;gap:4px;padding:2px 8px 2px 6px;border-radius:999px;font-size:11.5px;font-weight:600}',
+    '.fit.ok{background:var(--ok-bg);color:var(--ok)}.fit.chk{background:var(--warn-bg);color:var(--warn)}',
+    '.go{flex:none;color:#9ba0a8}',
+    '.alt{margin-top:5px;font-size:12px;color:var(--muted)}.alt a{color:var(--ink);font-weight:600;text-decoration:underline;text-underline-offset:2px}',
+    '.more{align-self:flex-start;border:0;background:transparent;padding:2px 2px;font-size:13px;font-weight:600;color:var(--ink-2);text-decoration:underline;text-underline-offset:3px}',
+
+    /* contact boxes */
+    '.box{align-self:stretch;border:1px solid var(--line);border-radius:12px;padding:12px;background:#fff;font-size:14px}',
+    '.box p{margin:0 0 10px;color:var(--ink-2)}',
+    '.row{display:flex;gap:8px;flex-wrap:wrap}',
+    '.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:14px;font-weight:600;text-decoration:none}',
+    '.btn.ghost{background:#fff;color:var(--ink);border-color:var(--line)}',
+    '.btn:disabled{opacity:.55;cursor:default}',
+    '.field{flex:1;min-width:160px;height:40px;border:1px solid #cfd1d6;border-radius:10px;padding:0 12px;font-size:16px;background:#fff}',
+    '.field:focus{border-color:var(--ink);outline:none}',
+    '.err{margin-top:8px;font-size:13px;color:#b42318}',
+    '.done{display:flex;align-items:center;gap:8px;color:var(--ok);font-weight:600}',
+
+    /* typing */
+    '.typing{align-self:flex-start;display:flex;gap:4px;padding:12px 14px;background:var(--soft);border-radius:14px;border-bottom-left-radius:4px}',
+    '.typing i{width:7px;height:7px;border-radius:50%;background:#9ba0a8;animation:b 1s infinite ease-in-out}',
+    '.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}',
+    '@keyframes b{0%,80%,100%{transform:translateY(0);opacity:.5}40%{transform:translateY(-4px);opacity:1}}',
+
+    /* composer */
+    '.foot{padding:10px 12px 8px;border-top:1px solid var(--line);background:#fff}',
+    '.compose{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 14px;border:1px solid #cfd1d6;border-radius:14px;background:#fff}',
+    '.compose:focus-within{border-color:var(--ink)}',
+    '.compose input{flex:1;min-width:0;border:0;outline:none;background:transparent;height:38px;font-size:16px}',
+    '.compose input::placeholder{color:#9ba0a8}',
+    '.compose button{flex:none;display:grid;place-items:center;width:38px;height:38px;border:0;border-radius:10px;background:var(--kfc-accent);color:#111}',
+    '.compose button:disabled{background:var(--soft);color:#b4b7bd;cursor:default}',
+    '.note{margin:7px 2px 0;font-size:11.5px;color:var(--muted);line-height:1.35}',
+
+    /* phones: full-screen sheet, icon-only launcher */
+    '@media (max-width:640px){',
+    '.launch{right:14px;width:54px;height:54px;padding:0;justify-content:center}',
+    '.launch{background:var(--kfc-accent);color:#111;box-shadow:0 8px 22px rgba(17,18,20,.3)}.launch .label,.launch .dot{display:none}.launch .m{display:grid}',
+    '.panel{inset:0;right:0;bottom:0;width:100%;height:100%;height:100dvh;border-radius:0;transform:translateY(24px)}',
+    '.head{padding-top:max(14px,env(safe-area-inset-top))}',
+    '.foot{padding-bottom:max(10px,env(safe-area-inset-bottom))}',
+    '.msg{max-width:92%}',
+    '}',
+    '@media (prefers-reduced-motion:reduce){.panel,.launch,.card{transition:none}.typing i{animation:none}}',
+  ].join('');
+
+  root.innerHTML =
+    '<style>' + css + '</style>' +
+    '<div class="root">' +
+    '<button class="launch" type="button" aria-haspopup="dialog" aria-label="Open de chat: welke sleutel past?"><span class="dot">' + I.key + '</span><span class="label">Welke sleutel past?</span><span class="m">' + I.chat + '</span></button>' +
+    '<section class="panel" role="dialog" aria-modal="false" aria-label="Key For Cars assistent" aria-hidden="true">' +
+    '<header class="head"><div class="avatar">' + I.key + '</div><div class="who"><b>Key For Cars</b><span>Assistent \u00B7 reageert direct</span></div>' +
+    '<button class="icon reset" type="button" aria-label="Nieuw gesprek" title="Nieuw gesprek">' + I.reset + '</button>' +
+    '<button class="icon x" type="button" aria-label="Sluiten" title="Sluiten">' + I.close + '</button></header>' +
     '<div class="log" aria-live="polite"></div>' +
-    '<form class="foot"><input maxlength="500" placeholder="Stel uw vraag\u2026" aria-label="Uw vraag"><button class="send" type="submit">Stuur</button></form>' +
-    '<div class="note">AI-assistent. Dit gesprek wordt bewaard om u te helpen. Deel geen betaalgegevens in de chat.</div>' +
-    '</div>';
+    '<form class="foot"><div class="compose"><input maxlength="500" placeholder="Stel uw vraag\u2026" aria-label="Uw vraag" autocomplete="off" enterkeyhint="send"><button type="submit" aria-label="Versturen">' + I.send + '</button></div>' +
+    '<p class="note">AI-assistent: controleer belangrijke informatie. Dit gesprek wordt bewaard om u te helpen; deel geen betaalgegevens.</p></form>' +
+    '</section></div>';
 
-  var btn = root.querySelector('.btn');
+  var launch = root.querySelector('.launch');
   var panel = root.querySelector('.panel');
   var log = root.querySelector('.log');
   var form = root.querySelector('.foot');
   var input = form.querySelector('input');
-  var busy = false;
-  var failed = false;
+  var sendBtn = form.querySelector('button');
+  var mobile = window.matchMedia('(max-width: 640px)');
+  var savedOverflow = null;
 
-  btn.addEventListener('click', function () { panel.classList.add('open'); btn.style.display = 'none'; render(); input.focus(); });
-  root.querySelector('.x').addEventListener('click', function () { panel.classList.remove('open'); btn.style.display = ''; });
+  function open() {
+    panel.classList.add('open');
+    panel.setAttribute('aria-hidden', 'false');
+    launch.hidden = true;
+    if (mobile.matches) { savedOverflow = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden'; }
+    render();
+    setTimeout(function () { (state.messages.length ? input : root.querySelector('.plate input') || input).focus({ preventScroll: true }); }, 60);
+  }
+  function close() {
+    panel.classList.remove('open');
+    panel.setAttribute('aria-hidden', 'true');
+    launch.hidden = false;
+    if (savedOverflow !== null) { document.documentElement.style.overflow = savedOverflow; savedOverflow = null; }
+    launch.focus({ preventScroll: true });
+  }
+  launch.addEventListener('click', open);
+  root.querySelector('.x').addEventListener('click', close);
+  root.querySelector('.reset').addEventListener('click', function () {
+    if (busy) return;
+    state = fresh(); failed = false; expanded = {}; save(); render();
+  });
+  root.addEventListener('keydown', function (e) { if (e.key === 'Escape' && panel.classList.contains('open')) close(); });
   form.addEventListener('submit', function (e) { e.preventDefault(); send(input.value); });
+  input.addEventListener('input', function () { sendBtn.disabled = busy || !input.value.trim(); });
 
-  /* \u2500\u2500 rendering \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
+  /* Stack above the WhatsApp button (WP WhatsApp Chat) instead of covering it. */
+  function placeLauncher() {
+    var lift = 24;
+    var wa = document.querySelector('.qlwapp__button');
+    if (wa) {
+      var r = wa.getBoundingClientRect();
+      if (r.width && r.right > window.innerWidth - 120) lift = Math.max(24, Math.round(window.innerHeight - r.top + 12));
+    }
+    host.style.setProperty('--lift', lift + 'px');
+    launch.style.bottom = lift + 'px';
+  }
+  placeLauncher();
+  window.addEventListener('resize', placeLauncher);
+  var tries = 0;
+  var t = setInterval(function () { placeLauncher(); if (++tries > 10) clearInterval(t); }, 500);
+
+  /* \u2500\u2500 rendering \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -99,7 +250,7 @@
     if (text != null) n.textContent = text;
     return n;
   }
-  /** Text with **bold**, built from text nodes: nothing from the server is parsed as HTML. */
+  function svg(markup) { var s = document.createElement('span'); s.innerHTML = markup; return s.firstChild; }
   function rich(node, text) {
     String(text).split(/(\*\*[^*]+\*\*)/g).forEach(function (part) {
       if (/^\*\*[^*]+\*\*$/.test(part)) node.appendChild(el('strong', null, part.slice(2, -2)));
@@ -107,135 +258,176 @@
     });
     return node;
   }
-  /** Links only to the two shops, https only. */
   function safeUrl(u) {
     try { var x = new URL(u); return x.protocol === 'https:' && /(^|\.)(keyforcars|klapsleutels)\.nl$/.test(x.hostname) ? x.href : null; } catch (e) { return null; }
   }
 
-  function welcome() {
-    log.appendChild(el('div', 'm a', 'Hallo! Ik ben de digitale assistent (AI) van Key For Cars. Vul uw kenteken in, dan zoek ik welke sleutels en onderdelen passen.'));
-    var box = el('div', 'box');
-    box.appendChild(el('div', null, 'Zoek op kenteken'));
-    var row = el('form', 'plate');
+  function hero() {
+    var wrap = el('div', 'hero');
+    wrap.appendChild(el('h2', null, 'Welke sleutel past op uw auto?'));
+    wrap.appendChild(el('p', null, 'Vul uw kenteken in. Wij zoeken uw auto op bij de RDW en laten zien welke sleutels en onderdelen passen.'));
+    var f = el('form', 'plate');
+    var eu = el('span', 'eu');
+    eu.appendChild(el('i'));
+    eu.appendChild(document.createTextNode('NL'));
     var plate = el('input');
     plate.placeholder = '12-ABC-3';
     plate.maxLength = 10;
+    plate.autocomplete = 'off';
+    plate.setAttribute('autocapitalize', 'characters');
+    plate.setAttribute('enterkeyhint', 'search');
     plate.setAttribute('aria-label', 'Kenteken');
     var go = el('button', null, 'Zoek');
     go.type = 'submit';
-    row.appendChild(plate);
-    row.appendChild(go);
-    row.addEventListener('submit', function (e) {
+    f.appendChild(eu); f.appendChild(plate); f.appendChild(go);
+    f.addEventListener('submit', function (e) {
       e.preventDefault();
       var v = plate.value.replace(/[^A-Za-z0-9-]/g, '').toUpperCase();
       if (v.replace(/-/g, '').length >= 4) send('Mijn kenteken is ' + v + '. Welke sleutel past?');
+      else plate.focus();
     });
-    box.appendChild(row);
-    log.appendChild(box);
+    wrap.appendChild(f);
+    wrap.appendChild(el('div', 'or', 'Of kies een onderwerp'));
     var chips = el('div', 'chips');
-    ['Sleutel kwijt', 'Behuizing kapot', 'Reservesleutel', 'Zakelijk bestellen'].forEach(function (t) {
-      var c = el('button', 'chip', t);
-      c.type = 'button';
-      c.addEventListener('click', function () { send(t); });
-      chips.appendChild(c);
+    [['Sleutel kwijt', 'Ik ben mijn autosleutel kwijt.'], ['Behuizing kapot', 'De behuizing van mijn sleutel is kapot.'], ['Extra sleutel laten maken', 'Ik wil een extra sleutel laten maken.'], ['Zakelijk bestellen', 'Ik heb een autobedrijf en wil zakelijk bestellen.']].forEach(function (c) {
+      var b = el('button', 'chip', c[0]);
+      b.type = 'button';
+      b.addEventListener('click', function () { send(c[1]); });
+      chips.appendChild(b);
     });
-    log.appendChild(chips);
-  }
-
-  function cards(list) {
-    var wrap = el('div', 'cards');
-    list.forEach(function (p) {
-      var href = safeUrl(p.path);
-      var a = el(href ? 'a' : 'div', 'card');
-      if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; }
-      if (p.image && safeUrl(p.image)) { var img = el('img'); img.src = p.image; img.alt = ''; img.loading = 'lazy'; a.appendChild(img); }
-      var body = el('div');
-      body.appendChild(el('div', 't', p.title));
-      body.appendChild(el('div', 'p', p.price));
-      body.appendChild(el('span', 'fit ' + (p.fit === 'fits' ? 'ok' : 'chk'), p.fit === 'fits' ? 'Past volgens de lijst' : 'Passing nog controleren'));
-      var alt = p.consumerUrl && safeUrl(p.consumerUrl);
-      if (alt) {
-        var line = el('div', 'alt', 'Particulier? ');
-        var l = el('a', null, 'Bestel via klapsleutels.nl');
-        l.href = alt; l.target = '_blank'; l.rel = 'noopener';
-        l.addEventListener('click', function (e) { e.stopPropagation(); });
-        line.appendChild(l);
-        body.appendChild(line);
-      }
-      a.appendChild(body);
-      wrap.appendChild(a);
-    });
+    wrap.appendChild(chips);
     return wrap;
   }
 
-  function handoverBox(h) {
+  function card(p) {
+    var href = safeUrl(p.path);
+    var a = el(href ? 'a' : 'div', 'card');
+    if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; }
+    var th = el('div', 'thumb');
+    if (p.image && safeUrl(p.image)) { var img = el('img'); img.src = p.image; img.alt = ''; img.loading = 'lazy'; th.appendChild(img); }
+    else th.appendChild(svg(I.key));
+    a.appendChild(th);
+    var info = el('div', 'info');
+    info.appendChild(el('div', 'title', p.title));
+    var meta = el('div', 'meta');
+    var hiddenPrice = p.priceEur == null;
+    meta.appendChild(el('span', 'price' + (hiddenPrice ? ' hidden' : ''), hiddenPrice ? 'Prijs na inloggen' : p.price));
+    var ok = p.fit === 'fits';
+    var badge = el('span', 'fit ' + (ok ? 'ok' : 'chk'));
+    badge.appendChild(svg(ok ? I.check : I.help));
+    badge.appendChild(document.createTextNode(ok ? 'Past volgens lijst' : 'Passing controleren'));
+    meta.appendChild(badge);
+    info.appendChild(meta);
+    var alt = p.consumerUrl && safeUrl(p.consumerUrl);
+    if (alt) {
+      var line = el('div', 'alt', 'Particulier? ');
+      var l = el('a', null, 'Bestel via klapsleutels.nl');
+      l.href = alt; l.target = '_blank'; l.rel = 'noopener';
+      l.addEventListener('click', function (e) { e.stopPropagation(); });
+      line.appendChild(l);
+      info.appendChild(line);
+    }
+    a.appendChild(info);
+    if (href) { var go = el('span', 'go'); go.appendChild(svg(I.chevron)); a.appendChild(go); }
+    return a;
+  }
+
+  function cards(list, index) {
+    var wrap = el('div', 'cards');
+    var show = expanded[index] ? list : list.slice(0, 3);
+    show.forEach(function (p) { wrap.appendChild(card(p)); });
+    if (list.length > show.length) {
+      var more = el('button', 'more', 'Toon nog ' + (list.length - show.length));
+      more.type = 'button';
+      more.addEventListener('click', function () { expanded[index] = true; render(true); });
+      wrap.appendChild(more);
+    }
+    return wrap;
+  }
+
+  function contactBox(h) {
     var box = el('div', 'box');
-    box.appendChild(el('div', null, h.say || 'Een collega helpt u verder.'));
-    var line = el('div');
-    line.style.marginTop = '6px';
-    if (h.phone) {
-      var tel = el('a', null, 'Bel ' + h.phone);
-      tel.href = 'tel:' + String(h.phoneTel || h.phone).replace(/[^+\d]/g, '');
-      line.appendChild(tel);
-    }
-    if (h.email && /^[^@\s]+@[^@\s]+$/.test(h.email)) {
-      line.appendChild(document.createTextNode(' \u00B7 '));
-      var mail = el('a', null, h.email);
+    box.appendChild(el('p', null, 'Een collega helpt u graag verder' + (h && h.hours ? ' (' + h.hours + ').' : '.')));
+    var row = el('div', 'row');
+    var tel = el('a', 'btn');
+    tel.href = 'tel:' + String((h && h.phoneTel) || PHONE_TEL).replace(/[^+\d]/g, '');
+    tel.appendChild(svg(I.phone));
+    tel.appendChild(document.createTextNode('Bel ' + ((h && h.phone) || PHONE)));
+    row.appendChild(tel);
+    if (h && h.email && /^[^@\s]+@[^@\s]+$/.test(h.email)) {
+      var mail = el('a', 'btn ghost');
       mail.href = 'mailto:' + h.email;
-      line.appendChild(mail);
+      mail.appendChild(svg(I.mail));
+      mail.appendChild(document.createTextNode('Mail ons'));
+      row.appendChild(mail);
     }
-    box.appendChild(line);
+    box.appendChild(row);
     return box;
   }
 
   function leadBox(index) {
     var box = el('form', 'box');
     if (state.extras[index] && state.extras[index].sent) {
-      box.appendChild(el('div', null, 'Bedankt! Een collega neemt contact met u op.'));
+      var d = el('div', 'done');
+      d.appendChild(svg(I.check));
+      d.appendChild(document.createTextNode('Bedankt, een collega belt u terug.'));
+      box.appendChild(d);
       return box;
     }
-    box.appendChild(el('div', null, 'Laat uw telefoonnummer achter, dan belt een collega u terug.'));
-    var phone = el('input');
-    phone.type = 'tel'; phone.autocomplete = 'tel'; phone.placeholder = '06 12 34 56 78'; phone.maxLength = 20; phone.required = true;
-    var ok = el('button', null, 'Bel mij terug');
+    box.appendChild(el('p', null, 'Laat uw nummer achter, dan belt een collega u terug.'));
+    var row = el('div', 'row');
+    var phone = el('input', 'field');
+    phone.type = 'tel'; phone.autocomplete = 'tel'; phone.inputMode = 'tel'; phone.placeholder = '06 12 34 56 78'; phone.maxLength = 20; phone.required = true;
+    phone.setAttribute('aria-label', 'Telefoonnummer');
+    var ok = el('button', 'btn', 'Bel mij terug');
     ok.type = 'submit';
-    var err = el('div');
-    err.style.color = '#b91c1c';
-    box.appendChild(phone); box.appendChild(ok); box.appendChild(err);
+    row.appendChild(phone); row.appendChild(ok);
+    box.appendChild(row);
+    var err = el('div', 'err');
+    box.appendChild(err);
     box.addEventListener('submit', function (e) {
       e.preventDefault();
       ok.disabled = true;
+      err.textContent = '';
       fetch(API + '/api/chat/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId: state.id, phone: phone.value }) })
         .then(function (r) {
           if (!r.ok) throw new Error(String(r.status));
           state.extras[index] = Object.assign({}, state.extras[index], { sent: true });
           save();
-          render();
+          render(true);
         })
-        .catch(function () { ok.disabled = false; err.textContent = 'Controleer het nummer, of bel ons zelf: 072-5723101.'; });
+        .catch(function () { ok.disabled = false; err.textContent = 'Dit nummer lukt niet. Controleer het, of bel ons: ' + PHONE + '.'; });
     });
     return box;
   }
 
-  function render() {
+  function render(keepScroll) {
+    var top = log.scrollTop;
     log.textContent = '';
-    welcome();
+    if (!state.messages.length) log.appendChild(hero());
     state.messages.forEach(function (m, i) {
-      log.appendChild(rich(el('div', 'm ' + (m.role === 'user' ? 'u' : 'a')), m.content));
+      log.appendChild(rich(el('div', 'msg ' + (m.role === 'user' ? 'me' : 'bot')), m.content));
       var x = state.extras[i];
-      if (x && x.products && x.products.length) log.appendChild(cards(x.products));
-      if (x && x.handover) log.appendChild(handoverBox(x.handover));
+      if (x && x.products && x.products.length) log.appendChild(cards(x.products, i));
+      if (x && x.handover) log.appendChild(contactBox(x.handover));
       if (x && x.lead) log.appendChild(leadBox(i));
     });
-    if (failed) log.appendChild(el('div', 'm a', 'Sorry, dat lukte nu niet. Probeer het opnieuw, of bel ons op 072-5723101.'));
-    if (busy) log.appendChild(el('div', 'typing', 'Typt\u2026'));
+    if (failed) log.appendChild(el('div', 'msg bot', 'Dat lukte nu niet. Probeer het opnieuw, of bel ons op ' + PHONE + '.'));
+    if (busy) { var ty = el('div', 'typing'); ty.setAttribute('aria-label', 'Assistent typt'); ty.appendChild(el('i')); ty.appendChild(el('i')); ty.appendChild(el('i')); log.appendChild(ty); }
     var full = state.messages.filter(function (m) { return m.role === 'user'; }).length >= MAX_TURNS;
     input.disabled = busy || full;
-    input.placeholder = full ? 'Maximum bereikt: bel ons voor verdere hulp' : 'Stel uw vraag\u2026';
-    log.scrollTop = log.scrollHeight;
+    input.placeholder = full ? 'Bel ons voor verdere hulp: ' + PHONE : 'Stel uw vraag\u2026';
+    sendBtn.disabled = busy || full || !input.value.trim();
+    if (keepScroll) log.scrollTop = top;
+    else if (!busy && state.messages.length && state.messages[state.messages.length - 1].role === 'assistant') {
+      // A new answer: show it from its first line (the question just above it), not scrolled past to the last card.
+      var mine = log.querySelectorAll('.msg.me');
+      var q = mine[mine.length - 1];
+      log.scrollTop = q ? q.offsetTop - 12 : log.scrollHeight;
+    } else log.scrollTop = log.scrollHeight;
   }
 
-  /* \u2500\u2500 talking to the CRM \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
+  /* \u2500\u2500 talking to the CRM \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
 
   function send(text) {
     text = String(text || '').trim().slice(0, 500);
@@ -262,11 +454,20 @@
         };
       })
       .catch(function () {
-        // Take the unanswered question back out, so the history the server checks stays user/assistant in turn.
+        // Take the unanswered question back out, so the history stays user/assistant in turn.
         state.messages.pop();
         input.value = text;
         failed = true;
       })
-      .then(function () { busy = false; save(); render(); });
+      .then(function () {
+        busy = false;
+        save();
+        render();
+        if (!mobile.matches) input.focus({ preventScroll: true });
+      });
   }
+
+  // Stay open across page views on a desktop; on a phone the full-screen sheet would hide the page the customer just opened.
+  if (!mobile.matches && sessionStorage.getItem(STORE + ':open') === '1') open();
+  panel.addEventListener('transitionend', function () { try { sessionStorage.setItem(STORE + ':open', panel.classList.contains('open') ? '1' : '0'); } catch (e) { /* ignore */ } });
 })();
