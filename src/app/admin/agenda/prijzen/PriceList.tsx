@@ -16,7 +16,11 @@ import { selectClass } from '../AppointmentDialogs';
 
 /* NL/EN copy. Follows the panel's PreviewLanguage switch, like the calendar. */
 const nl = {
-  title: 'Prijslijst werkplaats', back: 'Agenda', add: 'Prijs toevoegen',
+  title: 'Prijslijst werkplaats', back: 'Agenda', add: 'Prijs toevoegen', answers: 'Antwoorden',
+  search: 'Zoek merk of model', nothingFound: 'Niets gevonden.',
+  vatAll: (n: number) => `Btw voor ${n} ${n === 1 ? 'voorstel' : 'voorstellen'} zonder btw-keuze:`,
+  confirmShown: (n: number) => `Bevestig ${n} getoonde ${n === 1 ? 'voorstel' : 'voorstellen'}`,
+  confirmShownAsk: (n: number) => `${n} ${n === 1 ? 'prijs' : 'prijzen'} bevestigen? De assistent mag ze daarna aan klanten noemen.`,
   intro: 'De telefoon- en WhatsApp-assistent noemen alleen prijzen met de status Bevestigd. Een voorstel wordt aan niemand genoemd.',
   notReady: 'De prijslijst staat nog niet in de database (migratie 0148). Tot die tijd noemt de assistent geen prijzen.',
   loadError: 'De prijslijst kan nu niet worden geladen.', retry: 'Opnieuw', loading: 'Laden…',
@@ -46,7 +50,11 @@ const nl = {
   times: (n: number) => `${n}×`, unknownService: 'onbekende dienst',
 };
 const en: typeof nl = {
-  title: 'Workshop Price List', back: 'Calendar', add: 'Add Price',
+  title: 'Workshop Price List', back: 'Calendar', add: 'Add Price', answers: 'Answers',
+  search: 'Search make or model', nothingFound: 'Nothing found.',
+  vatAll: (n) => `VAT for ${n} ${n === 1 ? 'proposal' : 'proposals'} without a VAT choice:`,
+  confirmShown: (n) => `Confirm ${n} shown ${n === 1 ? 'proposal' : 'proposals'}`,
+  confirmShownAsk: (n) => `Confirm ${n} ${n === 1 ? 'price' : 'prices'}? The assistant may then quote them to customers.`,
   intro: 'The phone and WhatsApp assistants only quote prices with the status Confirmed. A proposal is never quoted to anyone.',
   notReady: 'The price list is not in the database yet (migration 0148). Until then the assistant quotes no prices.',
   loadError: 'The price list cannot be loaded right now.', retry: 'Retry', loading: 'Loading…',
@@ -102,6 +110,7 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
   const [view, setView] = useState(initial);
   const [failed, setFailed] = useState(false);
   const [showRetired, setShowRetired] = useState(false);
+  const [search, setSearch] = useState('');
   const [form, setForm] = useState<Form | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -120,7 +129,13 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
     const s = services.find((x) => x.code === code);
     return s ? (english ? s.name_en : s.name_nl) : code ?? t.unknownService;
   }, [services, english, t.unknownService]);
-  const rows = useMemo(() => (view?.prices ?? []).filter((r) => showRetired || r.status !== 'vervallen'), [view, showRetired]);
+  const rows = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return (view?.prices ?? []).filter((r) => (showRetired || r.status !== 'vervallen')
+      && (!needle || `${r.make ?? ''} ${r.model ?? ''}`.toLowerCase().includes(needle)));
+  }, [view, showRetired, search]);
+  const withoutVat = (view?.prices ?? []).filter((r) => r.status === 'voorstel' && r.vat_included == null).length;
+  const confirmable = rows.filter((r) => r.status === 'voorstel' && r.vat_included != null);
   const confirmed = useMemo(() => (view?.prices ?? []).filter((r) => r.status === 'bevestigd'), [view]);
   const proposals = (view?.prices ?? []).filter((r) => r.status === 'voorstel').length;
   const groups = useMemo(() => {
@@ -197,20 +212,39 @@ export default function PriceList({ initial }: { initial: PriceListView | null }
           <h1 className="text-xl font-semibold">{t.title}</h1>
           <p className="text-muted-foreground max-w-2xl text-sm">{t.intro}</p>
         </div>
-        <Button disabled={!view.ready} onClick={() => open(blank())} data-testid="price-add"><Plus data-icon="inline-start" />{t.add}</Button>
+        <div className="flex gap-2">
+          <Button asChild variant="outline"><Link href="/admin/agenda/antwoorden">{t.answers}</Link></Button>
+          <Button disabled={!view.ready} onClick={() => open(blank())} data-testid="price-add"><Plus data-icon="inline-start" />{t.add}</Button>
+        </div>
       </div>
 
       {!view.ready && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">{t.notReady}</p>}
       {message && !form && <p role="status" className="text-destructive text-sm">{message}</p>}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
         <span data-testid="price-counts">{t.counts(confirmed.length, proposals)}</span>
-        <label className="text-muted-foreground flex items-center gap-1.5">
+        <Input className="h-8 w-56" type="search" placeholder={t.search} aria-label={t.search} value={search} onChange={(e) => setSearch(e.target.value)} />
+        {confirmable.length > 0 && (
+          <Button size="sm" variant="outline" disabled={busy} data-testid="price-confirm-shown"
+            onClick={() => { if (window.confirm(t.confirmShownAsk(confirmable.length))) void send({ confirm_ids: confirmable.map((r) => r.id) }); }}>
+            {t.confirmShown(confirmable.length)}
+          </Button>
+        )}
+        <label className="text-muted-foreground ml-auto flex items-center gap-1.5">
           <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />{t.showRetired}
         </label>
       </div>
 
-      {view.ready && !groups.length && <p className="text-muted-foreground text-sm">{t.empty}</p>}
+      {withoutVat > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm" data-testid="price-vat-all">
+          <span>{t.vatAll(withoutVat)}</span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ vat_all: true })}>{t.vatIncl}</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ vat_all: false })}>{t.vatExcl}</Button>
+        </div>
+      )}
+
+      {view.ready && !view.prices.length && <p className="text-muted-foreground text-sm">{t.empty}</p>}
+      {view.prices.length > 0 && !groups.length && <p className="text-muted-foreground text-sm">{t.nothingFound}</p>}
 
       {groups.length > 0 && (
         <div className="overflow-x-auto rounded-lg border" data-testid="price-table">

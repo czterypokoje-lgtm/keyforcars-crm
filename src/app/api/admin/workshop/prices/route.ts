@@ -1,7 +1,7 @@
 import { requireOfficeUserApi } from '@/lib/crmSession';
 import { getWorkshopSettings, isUuid, WorkshopUnavailable } from '@/lib/workshopAgenda';
 import { cleanPriceInput } from '@/lib/workshopPriceRule';
-import { createPrice, priceListView, retirePrice, updatePrice } from '@/lib/workshopPrices';
+import { confirmPrices, createPrice, priceListView, retirePrice, setProposalVat, updatePrice } from '@/lib/workshopPrices';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,7 +25,10 @@ export async function GET() {
 
 /**
  * One row per request: { ...fields } adds a row, { id, ...fields } replaces
- * one, { id, retire: true } retires one. Answers with the whole list.
+ * one, { id, retire: true } retires one. Two requests touch several rows:
+ * { vat_all: true|false } answers VAT for every proposal that has no answer
+ * yet, { confirm_ids: [...] } confirms those proposals (one without a VAT
+ * answer stays a proposal). Answers with the whole list.
  */
 export async function POST(request: Request) {
   const auth = await requireOfficeUserApi();
@@ -41,6 +44,16 @@ export async function POST(request: Request) {
   if (id !== null && !isUuid(id)) return json({ error: 'Ongeldige prijsregel', code: 'invalid', fields: ['id'] }, 400);
 
   try {
+    if (typeof input.vat_all === 'boolean') {
+      await setProposalVat(input.vat_all, auth.user.id);
+      return json(await priceListView());
+    }
+    if (Array.isArray(input.confirm_ids)) {
+      const ids = input.confirm_ids;
+      if (ids.length > 500 || !ids.every(isUuid)) return json({ error: 'Ongeldige prijsregels', code: 'invalid', fields: ['id'] }, 400);
+      await confirmPrices(ids, auth.user.id);
+      return json(await priceListView());
+    }
     let result;
     if (id && input.retire === true) {
       result = await retirePrice(id, auth.user.id);

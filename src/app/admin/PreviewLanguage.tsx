@@ -10,6 +10,8 @@ const ProductNames = createContext<Record<string, string>>({});
 const dictionary: Record<string, string> = {
   'ElevenLabs-gesprekken': 'ElevenLabs Conversations',
   'Werkplaatsagenda': 'Workshop Calendar',
+  'Prijslijst werkplaats': 'Workshop Price List',
+  'Antwoorden assistent': 'Assistant Answers',
   'Vervoerder volgen': 'Carrier Tracking',
   'Nog geen vervoerdersgebeurtenis': 'No carrier event yet',
   'Geschatte bezorging': 'Estimated Delivery',

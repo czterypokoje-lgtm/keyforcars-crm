@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
-  AudioLines, BarChart3, Boxes, CalendarDays, ChevronRight, Euro, Inbox, KeyRound, LayoutDashboard, LogOut, Package, PackageCheck, PhoneCall, Search,
+  AudioLines, BarChart3, Boxes, CalendarDays, ChevronRight, Euro, Inbox, KeyRound, LayoutDashboard, LogOut, MessagesSquare, Package, PackageCheck, PhoneCall, Search,
   Settings, ShoppingCart, Store, Tags, UserCog, Users, type LucideIcon,
 } from 'lucide-react';
 import { Lock, RefreshCw, Truck, Undo2 } from 'lucide-react';
@@ -48,6 +48,9 @@ const GROUPS: Group[] = [
       { label: 'Bestellingen', icon: ShoppingCart, href: '/admin/orders', office: true },
       { label: 'Klanten', icon: Users, href: '/admin/klanten', office: true },
       { label: 'Werkplaatsagenda', icon: CalendarDays, href: '/admin/agenda' },
+      // What the phone and WhatsApp assistants may quote and say; office only.
+      { label: 'Prijslijst werkplaats', icon: Euro, href: '/admin/agenda/prijzen', office: true },
+      { label: 'Antwoorden assistent', icon: MessagesSquare, href: '/admin/agenda/antwoorden', office: true },
     ],
   },
   {
@@ -143,7 +146,7 @@ const TITLES: Record<string, string> = {
   overzicht: 'Dashboard', orders: 'Bestellingen', klanten: 'Klanten', voorraad: 'Voorraad', inkoop: 'Inkoop', leads: 'Leads',
   'bot-conversations': 'ElevenLabs-gesprekken', gesprekken: 'Gesprekken', financien: 'Financieel overzicht', facturen: 'Facturen', uitgaven: 'Uitgaven', bank: 'Bank', 'best-verkocht': 'Best verkocht', winst: 'Winst & verbruik',
   rapport: 'Prestaties', attributie: 'Advertentieklikken', conversies: 'Conversies naar Google', instellingen: 'Instellingen', budget: 'AI-budget', 'agent-centrum': 'Agentcentrum', p: 'Productzoeker', nieuw: 'Nieuw', lijst: 'Alle leads', jobs: 'Planning',
-  verzending: 'Verzending', agenda: 'Werkplaatsagenda', verzendinstellingen: 'Verzendinstellingen', bestellingen: 'Bestellingen', picken: 'Picklijst',
+  verzending: 'Verzending', agenda: 'Werkplaatsagenda', prijzen: 'Prijslijst werkplaats', antwoorden: 'Antwoorden assistent', verzendinstellingen: 'Verzendinstellingen', bestellingen: 'Bestellingen', picken: 'Picklijst',
   bussen: 'Magazijn en bussen', webshop: 'Webshopmarge', montage: 'Montage', rapporten: 'Alle rapporten', kassa: 'Kassa',
   retouren: 'Retouren', 'webshop-sync': 'Webshop-sync', koppelingen: 'Webshopkoppelingen',
   // Autosleutel24 screens
@@ -180,6 +183,7 @@ function matches(pathname: string, view: string | null, href: string, channel: s
   if (query) return pathname === path && query === `view=${view}`;
   if (path === '/admin/rapport' || path === '/admin/winst') return pathname === path;
   if (path === '/admin/verzending') return pathname === path && !view;
+  if (path === '/admin/agenda') return pathname === path; // its price list and answers have their own entries
   if (path === '/admin/voorraad') return pathname === path && !view;
   return pathname === path || pathname.startsWith(`${path}/`);
 }

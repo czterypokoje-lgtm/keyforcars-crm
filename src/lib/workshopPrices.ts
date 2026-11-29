@@ -106,3 +106,20 @@ export async function priceListView(): Promise<PriceListView> {
     misses,
   };
 }
+
+/** One VAT answer for every proposal that has none yet (the owner answers "incl. or excl." once). */
+export async function setProposalVat(included: boolean, actor: string | null): Promise<void> {
+  const { error } = await db().from('kfc_workshop_price')
+    .update({ vat_included: included, updated_at: new Date().toISOString(), updated_by: actor })
+    .eq('status', 'voorstel').is('vat_included', null);
+  if (error) fail(error, 'price vat');
+}
+
+/** Confirm several proposals at once. A proposal without a VAT answer stays a proposal. */
+export async function confirmPrices(ids: string[], actor: string | null): Promise<void> {
+  if (!ids.length) return;
+  const { error } = await db().from('kfc_workshop_price')
+    .update({ status: 'bevestigd', updated_at: new Date().toISOString(), updated_by: actor })
+    .in('id', ids).eq('status', 'voorstel').not('vat_included', 'is', null);
+  if (error) fail(error, 'price confirm');
+}
