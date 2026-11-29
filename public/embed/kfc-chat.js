@@ -226,21 +226,39 @@
   form.addEventListener('submit', function (e) { e.preventDefault(); send(input.value); });
   input.addEventListener('input', function () { sendBtn.disabled = busy || !input.value.trim(); });
 
-  /* Stack above the WhatsApp button (WP WhatsApp Chat) instead of covering it. */
+  /*
+   * Stack above any floating button already in the bottom-right corner, such as
+   * WhatsApp: keyforcars.nl uses WP WhatsApp Chat (.qlwapp__button),
+   * klapsleutels.nl its own a.whatsappbtn. Only visible, fixed elements near the
+   * right edge in the lower half of the screen count.
+   */
+  var FLOATERS = '.qlwapp__button, .whatsappbtn, a[href*="wa.me"], a[href*="api.whatsapp.com"], [class*="whatsapp"], [id*="whatsapp"]';
+  function fixedish(e) {
+    for (var n = e; n && n !== document.body; n = n.parentElement) {
+      var pos = getComputedStyle(n).position;
+      if (pos === 'fixed' || pos === 'sticky') return true;
+    }
+    return false;
+  }
   function placeLauncher() {
     var lift = 24;
-    var wa = document.querySelector('.qlwapp__button');
-    if (wa) {
-      var r = wa.getBoundingClientRect();
-      if (r.width && r.right > window.innerWidth - 120) lift = Math.max(24, Math.round(window.innerHeight - r.top + 12));
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var list = document.querySelectorAll(FLOATERS);
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (host.contains(e)) continue;
+      var r = e.getBoundingClientRect();
+      if (!r.width || !r.height || r.right < vw - 160 || r.top < vh / 2 || r.top > vh) continue;
+      if (!fixedish(e)) continue;
+      lift = Math.max(lift, Math.round(vh - r.top + 12));
     }
-    host.style.setProperty('--lift', lift + 'px');
     launch.style.bottom = lift + 'px';
   }
   placeLauncher();
   window.addEventListener('resize', placeLauncher);
   var tries = 0;
-  var t = setInterval(function () { placeLauncher(); if (++tries > 10) clearInterval(t); }, 500);
+  var t = setInterval(function () { placeLauncher(); if (++tries > 20) clearInterval(t); }, 500);
+  window.addEventListener('scroll', function () { if (tries > 20) placeLauncher(); }, { passive: true });
 
   /* \u2500\u2500 rendering \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
 
