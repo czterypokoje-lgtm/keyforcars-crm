@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useCalendarController } from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/react/daygrid';
 import interactionPlugin from '@fullcalendar/react/interaction';
@@ -242,6 +243,9 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
                 <Button onClick={() => newAt(amsterdamParts(controller.getDate?.() ?? Date.now()).day < amsterdamToday() ? amsterdamToday() : amsterdamParts(controller.getDate?.() ?? Date.now()).day)}>
                   <Plus data-icon="inline-start" />
                   {text.newAppointment}
+                </Button>
+                <Button asChild variant="outline" data-testid="price-list-link">
+                  <Link href="/admin/agenda/prijzen">{text.priceList}</Link>
                 </Button>
                 <Button size="icon" variant="outline" onClick={() => setSettingsOpen(true)} aria-label={text.settings}>
                   <Settings />
