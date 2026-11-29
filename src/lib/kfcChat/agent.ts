@@ -167,7 +167,9 @@ export async function runChatTurn(args: {
     let response: ModelResponse;
     try {
       response = await callModel({ system, messages: history, tools: TOOL_DEFS, maxTokens: MAX_OUTPUT_TOKENS, effort: language ? 'medium' : 'low' });
-    } catch {
+    } catch (err) {
+      // Status only, never the body (it can echo customer text): 401 = key, 400 = request, 404 = model, 429/529 = load.
+      console.error('kfc-chat model_error', (err as { status?: number })?.status ?? (err instanceof Error ? err.name : 'unknown'));
       handoverReason ??= 'unknown_topic';
       return finish('model_error', FALLBACK_REPLY);
     }
