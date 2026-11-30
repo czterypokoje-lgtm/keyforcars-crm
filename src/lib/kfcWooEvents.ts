@@ -6,7 +6,7 @@ import { saveFormLead } from '@/lib/kfcShopForms';
 import { wooAction, wooResourceId } from '@/lib/kfcWooTopics';
 
 /*
- * The WooCommerce event inbox (migration 0149).
+ * The WooCommerce event inbox (migration 0151).
  *
  * A delivery is stored first and handled second. WooCommerce sends each event
  * once and does not retry, so an event that is only in memory is lost the
@@ -42,8 +42,8 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
 
 /**
  * Keep one delivery. `fresh` is false when the same body was stored before.
- * Null when the inbox cannot be reached (a database hiccup, or 0149 is not
- * applied yet): the caller then handles the delivery directly, as before 0149.
+ * Null when the inbox cannot be reached (a database hiccup, or 0151 is not
+ * applied yet): the caller then handles the delivery directly, as before 0151.
  */
 export async function storeEvent(delivery: WooDelivery): Promise<{ id: number; fresh: boolean } | null> {
   try {
@@ -176,7 +176,7 @@ export async function drainEvents({ budgetMs = 4_000, batch = 5 }: { budgetMs?: 
 
 /**
  * Nightly housekeeping: retry what is due, give every order that still has no
- * buyer one (orders imported before 0149, or whose link failed), and drop
+ * buyer one (orders imported before 0151, or whose link failed), and drop
  * handled events older than 30 days (their payload is personal data).
  */
 export async function nightlyEventsAndCustomers({ budgetMs = 60_000 }: { budgetMs?: number } = {}) {
@@ -202,7 +202,7 @@ export async function nightlyEventsAndCustomers({ budgetMs = 60_000 }: { budgetM
 }
 
 export interface EventStatus {
-  /** False when the inbox tables cannot be read (0149 not applied). */
+  /** False when the inbox tables cannot be read (0151 not applied). */
   available: boolean;
   shops: { shop: WooShop; lastAt: string | null; lastTopic: string | null; last24h: number }[];
   waiting: number;

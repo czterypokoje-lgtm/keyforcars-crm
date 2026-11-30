@@ -36,7 +36,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   const canBook = canBookReturns(user) && !!returns?.lines.some((line) => line.open > 0 && line.article_code);
   const locations = canBook ? await receiveLocations() : [];
   const prices = seesPrices(user);
-  // The buyer and their other orders (0149): an office screen, so only office roles get the link.
+  // The buyer and their other orders (0151): an office screen, so only office roles get the link.
   const buyer = !sample && prices ? await shopCustomerOfOrder(order.id) : null;
   const trackingCode = !sample && order.carrier !== 'eigen' ? order.tracking_code : null;
   const viaPostnl = order.carrier === 'postnl';

@@ -1,5 +1,5 @@
-// WooCommerce event inbox and webshop customers (0149).
-// Runs on the PGlite harness (migrations through 0135 + 0149). All names and addresses are fictional.
+// WooCommerce event inbox and webshop customers (0151).
+// Runs on the PGlite harness (migrations through 0135 + 0151). All names and addresses are fictional.
 //   node --test tests/pglite/woo-events-customers.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,9 +8,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freshDb } from './harness.mjs';
 
-const MIGRATION = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'supabase', 'migrations', '0149_kfc_woo_events_customers.sql');
+const MIGRATION = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'supabase', 'migrations', '0151_kfc_woo_events_customers.sql');
 const SHOP = 'keyforcars.nl';
-const setup = () => freshDb({ plus: ['0149_kfc_woo_events_customers.sql'] });
+const setup = () => freshDb({ plus: ['0151_kfc_woo_events_customers.sql'] });
 const one = async (db, text, params) => (await db.sql(text, params))[0];
 
 const receive = (db, { topic = 'order.updated', hash = 'h1', id = 501, payload = { id: 501 } } = {}) =>
@@ -296,7 +296,7 @@ test('the migration can run twice and keeps the data; it applies after every lat
     assert.equal((await one(db, `select count(*)::int n from public.kfc_woo_events`)).n, 1);
     assert.equal((await one(db, `select shop_customer_id from public.kfc_shop_orders where shop_customer_id is not null`)).shop_customer_id, id);
   } finally { await db.close(); }
-  // every migration after the base (0136 ... 0149), in order
+  // every migration after the base (0136 ... 0151), in order
   const all = await freshDb({ all: true });
   try {
     assert.equal((await one(all, `select to_regclass('public.kfc_shop_customers') is not null as ok`)).ok, true);

@@ -136,9 +136,9 @@ Already reachable, no change needed: `/admin/webshop-sync…`, `/admin/retouren`
 - Not run against a database or a shop: the migration and the Woo calls are
   type-checked code only.
 
-## Webhook inbox and webshop customers (0149)
+## Webhook inbox and webshop customers (0151)
 
-Migration `supabase/migrations/0149_kfc_woo_events_customers.sql`. Branch `feat/kfc-woo-events-customers`.
+Migration `supabase/migrations/0151_kfc_woo_events_customers.sql`. Branch `feat/kfc-woo-events-customers`.
 
 **Inbox.** `/api/woo/<shop>` now takes every webhook topic of a shop. After the signature check the
 delivery is stored in `kfc_woo_events` (the same body twice is one row), the shop gets its 200, and the
@@ -168,7 +168,7 @@ bank matching. Screens: `/admin/klanten/webshop` (list, search) and `/admin/klan
 
 ### Switching on
 
-1. Apply migration 0149 to the KeyForCars Supabase project. Until then the new code behaves as
+1. Apply migration 0151 to the KeyForCars Supabase project. Until then the new code behaves as
    before: deliveries are handled directly, no buyers are created.
 2. Deploy. Existing orders get their buyer during the next nightly reconcile (500 per call until
    done). To do it at once, in the SQL Editor, repeat until it returns 0:
@@ -195,7 +195,7 @@ bank matching. Screens: `/admin/klanten/webshop` (list, search) and `/admin/klan
 4. Check `/admin/webshop-sync` → "Meldingen van de webshops": each shop shows a last delivery after a
    test order.
 
-### Known limits (0149)
+### Known limits (0151)
 
 - The receiver and the event handling are type-checked and linted; the SQL is tested on PGlite
   (`tests/pglite/woo-events-customers.test.mjs`) and the topic routing in
