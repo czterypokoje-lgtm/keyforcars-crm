@@ -135,3 +135,125 @@ Already reachable, no change needed: `/admin/webshop-sync…`, `/admin/retouren`
   the order page but were left in place.
 - Not run against a database or a shop: the migration and the Woo calls are
   type-checked code only.
+
+## Webhook inbox and webshop customers (0149)
+
+Migration `supabase/migrations/0149_kfc_woo_events_customers.sql`. Branch `feat/kfc-woo-events-customers`.
+
+**Inbox.** `/api/woo/<shop>` now takes every webhook topic of a shop. After the signature check the
+delivery is stored in `kfc_woo_events` (the same body twice is one row), the shop gets its 200, and the
+event is handled afterwards. `X-WC-Webhook-Topic` decides what happens (`src/lib/kfcWooTopics.ts`):
+
+| Topic | Effect |
+| --- | --- |
+| `order.created`, `order.updated` | order stored or refreshed (as before), buyer linked |
+| `order.restored` | the same, and it overwrites the `trash` the CRM wrote |
+| `order.deleted` | an order that has not shipped is closed and its reservations are released; a shipped order is kept |
+| `customer.created`, `customer.updated` | the shop account's buyer is stored or refreshed |
+| `customer.deleted` | the account link is removed; the buyer and their orders stay |
+| anything else (products, coupons) | stored, marked `ignored` |
+
+A failed event is retried after 1, 2, 4 … minutes (at most 6 hours, 8 attempts) by `drainEvents`
+(`src/lib/kfcWooEvents.ts`), which runs after every webhook, in `/api/cron/kfc-woo-stock` and in the
+nightly `/api/cron/kfc-reconcile`. Handled events are deleted after 30 days, failed ones after 90
+(the payload is personal data). `/admin/webshop-sync` shows per shop the last delivery and the failures.
+
+**Webshop customers.** Every order gets a buyer in `kfc_shop_customers`: one row per e-mail address,
+or per phone number when the order has no e-mail. Name and address follow the newest order. Orders
+link through `kfc_shop_orders.shop_customer_id`. Most buyers are guests, so the buyer comes from the
+order's billing block; a registered shop account is remembered in `kfc_shop_customer_accounts`.
+`kfc_customers` (the B2B ledger accounts) is untouched: buyers do not show up in receivables or in the
+bank matching. Screens: `/admin/klanten/webshop` (list, search) and `/admin/klanten/webshop/<id>`
+(details and all orders); the order page links to the buyer for office roles.
+
+### Switching on
+
+1. Apply migration 0149 to the KeyForCars Supabase project. Until then the new code behaves as
+   before: deliveries are handled directly, no buyers are created.
+2. Deploy. Existing orders get their buyer during the next nightly reconcile (500 per call until
+   done). To do it at once, in the SQL Editor, repeat until it returns 0:
+   ```sql
+   select public.kfc_backfill_shop_customers(5000);
+   ```
+3. In each shop (WooCommerce → Settings → Advanced → Webhooks) keep the existing order webhooks and
+   add, with the same delivery URL `https://<crm>/api/woo/<shop>` and the same secret
+   (`WOO_<SHOP>_WEBHOOK_SECRET`): **Order deleted**, **Order restored**, **Customer created**,
+   **Customer updated**, **Customer deleted**. Status "Active", API version "WP REST API v3".
+   A shop that has no webhooks yet needs **Order created** and **Order updated** as well (seven in all).
+
+   Or let the script do it through the shop's REST key (`scripts/kfc-woo-webhooks.mjs`; it reads
+   `WOO_<SHOP>_KEY`, `_SECRET` and `_WEBHOOK_SECRET` from `.env.local` and never prints them):
+   ```bash
+   node --env-file=.env.local scripts/kfc-woo-webhooks.mjs klapsleutels.nl --crm https://<crm>
+   ```
+   That only looks: it lists each topic as ok, switched off or missing. Add `--apply` to create the
+   missing ones and switch a paused or disabled one back on; it never touches a webhook that delivers
+   somewhere else, and a second run changes nothing. While the old receiver is still live, add
+   `--topics order.created,order.updated` (it would store a customer delivery as an order). Run it
+   without `--apply` now and then: WooCommerce disables a webhook after 5 failed deliveries and tells
+   nobody.
+4. Check `/admin/webshop-sync` → "Meldingen van de webshops": each shop shows a last delivery after a
+   test order.
+
+### Known limits (0149)
+
+- The receiver and the event handling are type-checked and linted; the SQL is tested on PGlite
+  (`tests/pglite/woo-events-customers.test.mjs`) and the topic routing in
+  `tests/unit/kfc-woo-topics.test.mjs`. Nothing was run against a real shop or the live database.
+- Two e-mail addresses of one person are two buyers; there is no merge screen.
+- No erase/anonymise function for a buyer yet. The order rows already held the same name and
+  address (0097); a removal request needs both places handled.
+- Products are not connected by this change. Site forms: see the next section.
+- Nothing warns when WooCommerce disables a webhook (after 5 failed deliveries); the last-delivery
+  time on the status screen is the only signal.
+
+## Site forms → Leads and Gesprekken
+
+The contact forms on the shops are Contact Form 7. Each submission can be posted to the CRM, where it
+becomes a lead (`/admin/leads`, source `form:<shop>`) with the message as a note, and a thread in
+Gesprekken so the office can answer by e-mail from the CRM. The shop's own form mail keeps going out.
+
+Endpoint: `POST https://<crm>/api/woo/<shop>/form` (`src/app/api/woo/[shop]/form/route.ts`), server to
+server from WordPress. It needs the header `X-Form-Secret: <secret>` (or `Authorization: Bearer <secret>`)
+and a JSON body with the form's fields. The submission goes through the same inbox as the webhooks
+(`kfc_woo_events`, topic `form.submitted`): stored first, retried on failure, the same body twice is
+one lead. No alert mail is sent by the CRM.
+
+Which field is what (`src/lib/kfcFormFields.ts`): first the map on the URL, then the field name
+(`email-*`, `tel-*`, `textarea-*`, `*bedrijf*`, `your-name` …), then the value (an e-mail address, a
+phone number), and last the position (first plain text field = name, second = subject). Give the map
+whenever a form has more than one plain text field.
+
+### Switching on (per shop)
+
+1. Vercel (`keyforcars-crm`): add `WOO_<SHOP>_FORM_SECRET` (`WOO_KEYFORCARS_FORM_SECRET`,
+   `WOO_KLAPSLEUTELS_FORM_SECRET`) with a long random value, one per shop.
+   Redeploy. Without the variable the endpoint answers 503 for that shop.
+2. WordPress: install the plugin **CF7 to Webhook** (wordpress.org slug `cf7-to-zapier`). Open the
+   contact form → the plugin's webhook tab → switch it on, method POST, and enter:
+   - keyforcars.nl (form 283):
+     `https://<crm>/api/woo/keyforcars.nl/form?name=text-572&email=email-352&company=text-bedrijf&subject=text-573&message=textarea-213`
+   - klapsleutels.nl (form 546):
+     `https://<crm>/api/woo/klapsleutels.nl/form?name=text-706&email=email-245&subject=text-703&message=textarea-607`
+   - Custom header: `X-Form-Secret: <the value from step 1>`.
+   The field names above were read from the shops' homepages on 30 Nov 2026; if a form is rebuilt,
+   update the map. The plugin's labels differ per version; its documentation is at
+   `cf7-to-webhook.valney.dev/docs`.
+3. Test from a terminal first (expect `{"ok":true}`; 401 = wrong secret, 503 = variable missing):
+   ```bash
+   curl -s -X POST "https://<crm>/api/woo/keyforcars.nl/form" -H "Content-Type: application/json" -H "X-Form-Secret: <secret>" --data '{"text-572":"Test Persoon","email-352":"test@example.test","textarea-213":"Testbericht, mag weg."}'
+   ```
+   Then send the real form once. The lead appears in `/admin/leads`, the thread in Gesprekken, and
+   `/admin/webshop-sync` shows `form.submitted` as the shop's last delivery.
+
+### Known limits (forms)
+
+- Not tried with the plugin or a live shop. The field mapping and the routing are unit-tested
+  (`tests/unit/kfc-form-fields.test.mjs`, `tests/unit/kfc-woo-topics.test.mjs`); the endpoint and the
+  lead writer are type-checked and linted only.
+- CF7 to Webhook 5.0.1 and later send through WordPress's safe request function; a support thread
+  reports "A valid URL was not provided" for some hosts. A public `https://` CRM address should pass.
+- The shops' forms have no phone field, so these leads carry an e-mail address only.
+- Spam is filtered by Contact Form 7 itself (reCAPTCHA / Akismet) before the plugin sends anything;
+  the CRM adds no filter of its own.
+- Other form plugins work too if they can post JSON with a custom header.

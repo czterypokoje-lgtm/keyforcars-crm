@@ -12,6 +12,7 @@ import { sampleOrders } from '@/lib/kfcSampleOrders';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { receiveLocations, returnPanel } from '@/lib/kfcReturns';
+import { shopCustomerOfOrder } from '@/lib/kfcShopCustomers';
 import { FulfilmentBadge, OrderLines, OrderNote } from '../OrderParts';
 import { ReturnPanel } from '../ReturnPanel';
 
@@ -35,6 +36,8 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   const canBook = canBookReturns(user) && !!returns?.lines.some((line) => line.open > 0 && line.article_code);
   const locations = canBook ? await receiveLocations() : [];
   const prices = seesPrices(user);
+  // The buyer and their other orders (0149): an office screen, so only office roles get the link.
+  const buyer = !sample && prices ? await shopCustomerOfOrder(order.id) : null;
   const trackingCode = !sample && order.carrier !== 'eigen' ? order.tracking_code : null;
   const viaPostnl = order.carrier === 'postnl';
   const tracking = trackingCode && !viaPostnl && (await searchParams).tracking === '1'
@@ -48,7 +51,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
         <FulfilmentBadge value={order.fulfilment} />
       </div>
       <div className="grid gap-4 md:grid-cols-4">
-        <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Verzendadres</CardTitle></CardHeader><CardContent className="text-sm leading-snug">{order.ship_street ? <>{order.ship_company && <div>{order.ship_company}</div>}<div>{order.ship_name}</div><div>{order.ship_street}</div><div>{order.ship_postcode} {order.ship_city}, {order.country}</div>{order.ship_phone && <div className="text-muted-foreground text-xs">{order.ship_phone}</div>}</> : <span className="text-muted-foreground">Niet geïmporteerd</span>}</CardContent></Card>
+        <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Verzendadres</CardTitle></CardHeader><CardContent className="text-sm leading-snug">{order.ship_street ? <>{order.ship_company && <div>{order.ship_company}</div>}<div>{order.ship_name}</div><div>{order.ship_street}</div><div>{order.ship_postcode} {order.ship_city}, {order.country}</div>{order.ship_phone && <div className="text-muted-foreground text-xs">{order.ship_phone}</div>}</> : <span className="text-muted-foreground">Niet geïmporteerd</span>}{buyer && <div className="mt-2 text-xs"><Link className="underline underline-offset-2" href={`/admin/klanten/webshop/${buyer.id}`}>Klant: {buyer.name || buyer.email || 'bekijken'}</Link><span className="text-muted-foreground"> · {buyer.orders} {buyer.orders === 1 ? 'bestelling' : 'bestellingen'}</span></div>}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Webshopstatus</CardTitle></CardHeader><CardContent className="text-lg font-semibold">{order.status}{order.shop_completed_at && <span className="text-muted-foreground block text-xs font-normal">afgerond teruggeschreven</span>}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase"><PreviewText>{"Betaald"}</PreviewText></CardTitle></CardHeader><CardContent className="text-lg font-semibold">{order.paid_at ? WHEN.format(new Date(order.paid_at)) : '—'}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase"><PreviewText>{"Totaal"}</PreviewText></CardTitle></CardHeader><CardContent className="text-lg font-semibold">{prices ? <>{MONEY.format(order.total_incl_cents / 100)} <span className="text-muted-foreground text-xs font-normal">incl. btw · {MONEY.format(order.total_excl_cents / 100)} excl.</span></> : '—'}</CardContent></Card>

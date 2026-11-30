@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { IS_KEYFORCARS } from '@/config/install';
+import { drainEvents } from '@/lib/kfcWooEvents';
 import { runStockPush } from '@/lib/kfcWooStock';
 
 export const runtime = 'nodejs';
@@ -16,8 +17,11 @@ export async function GET(request: Request) {
   if (!process.env.CRON_SECRET) return NextResponse.json({ error: 'CRON_SECRET not configured' }, { status: 503 });
   if (request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   try {
-    const result = await runStockPush({ budgetMs: 50_000 });
+    // Webhook events that failed or were left unfinished (0149) are retried here too, before the push they may cause.
+    const events = await drainEvents({ budgetMs: 8_000, batch: 10 });
+    const result = await runStockPush({ budgetMs: 40_000 });
     return NextResponse.json({
+      events,
       claimed: result.claimed, skipped: result.skipped,
       shops: result.results.map(({ shop, mode, articles, updated, skipped, failed, error }) => ({ shop, mode, articles, updated, skipped, failed, error })),
     });

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { IS_KEYFORCARS, WAREHOUSE } from '@/config/install';
 import { WOO_SHOPS, reconcile, wooConfigured, type WooShop } from '@/lib/kfcWoo';
 import { importOwnOrders } from '@/lib/kfcOwnShop';
+import { nightlyEventsAndCustomers } from '@/lib/kfcWooEvents';
 import { runStockPush } from '@/lib/kfcWooStock';
 
 export const runtime = 'nodejs';
@@ -23,7 +24,9 @@ export async function GET(request: Request) {
   const shops = (Object.keys(WOO_SHOPS) as WooShop[]).filter(wooConfigured);
   const results = [];
   for (const shop of shops) results.push(await reconcile(shop));
+  // Webhook inbox and webshop customers (0149): retry what failed, link orders that have no buyer yet, drop old events.
+  const inbox = await nightlyEventsAndCustomers({ budgetMs: 60_000 }).catch((error: Error) => ({ error: error.message }));
   // Stock push (0132): also drained here, so a missing frequent cron still syncs nightly.
   const stock = await runStockPush({ budgetMs: 60_000 }).then((r) => ({ claimed: r.claimed, skipped: r.skipped }), (error: Error) => ({ error: error.message }));
-  return NextResponse.json({ ran: results, skipped: (Object.keys(WOO_SHOPS) as WooShop[]).filter((s) => !wooConfigured(s)), stock });
+  return NextResponse.json({ ran: results, skipped: (Object.keys(WOO_SHOPS) as WooShop[]).filter((s) => !wooConfigured(s)), inbox, stock });
 }
