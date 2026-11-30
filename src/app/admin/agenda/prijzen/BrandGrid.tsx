@@ -1,13 +1,14 @@
 'use client';
 
 import { Fragment, useMemo, useRef, useState } from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cellOf, gridMakes, gridModels, makeCounts, yearSpans, type Cell, type Spot, type YearSpan } from '@/lib/workshopPriceGrid';
 import { KEY_TYPES, carKey, euros, makeKey, parseEuros, type KeyType, type PriceRow } from '@/lib/workshopPriceRule';
 import type { PriceListView } from '@/lib/workshopPrices';
+import { generationYears } from '@/lib/workshopVehicleYears';
 import { VEHICLE_MAKES } from '@/lib/workshopVehicles';
 import { selectClass } from '../AppointmentDialogs';
 
@@ -26,7 +27,9 @@ const nl = {
   vatNew: 'Btw voor prijzen die je hier typt', vatUnknown: 'Nog niet gekozen', vatIncl: 'Inclusief btw', vatExcl: 'Exclusief btw',
   hint: 'Klik op een vak en typ het bedrag; Enter slaat op en bevestigt de prijs. Een grijs bedrag komt van een algemenere regel. Leegmaken laat de prijs vervallen.',
   hintNoVat: 'Zolang de btw niet is gekozen, wordt een getypte prijs als voorstel opgeslagen en noemt de assistent hem niet.',
-  from: 'v.a.', years: 'Bouwjaren', addYears: 'Bouwjaren', yearFrom: 'Vanaf', yearTo: 'T/m', add: 'Toevoegen', cancel: 'Annuleren',
+  from: 'v.a.', years: 'Bouwjaren', otherYears: 'Ander bouwjaar', allYearsOpen: 'Toon bouwjaren bij elk model',
+  yearsHint: 'Bouwjaren zijn een richtlijn per generatie; in een wisseljaar kan een auto nog het oude model zijn.',
+  yearFrom: 'Vanaf', yearTo: 'T/m', add: 'Toevoegen', cancel: 'Annuleren',
   allYears: 'alle bouwjaren', fromYear: (y: number) => `vanaf ${y}`, upToYear: (y: number) => `t/m ${y}`,
   yearWrong: 'Vul een jaar tussen 1950 en 2100 in; t/m mag niet vóór vanaf liggen.',
   priceFor: (what: string) => `Prijs ${what}`, more: 'Meer instellingen', proposal: 'voorstel', inherited: (from: string) => `Komt van: ${from}`, general: 'algemene prijs',
@@ -39,13 +42,17 @@ const en: typeof nl = {
   vatNew: 'VAT for prices typed here', vatUnknown: 'Not chosen yet', vatIncl: 'Including VAT', vatExcl: 'Excluding VAT',
   hint: 'Click a cell and type the amount; Enter saves and confirms the price. A grey amount comes from a more general row. Clearing a cell retires the price.',
   hintNoVat: 'Until VAT is chosen, a typed price is saved as a proposal and the assistant does not quote it.',
-  from: 'from', years: 'Years', addYears: 'Years', yearFrom: 'From', yearTo: 'Up to', add: 'Add', cancel: 'Cancel',
+  from: 'from', years: 'Years', otherYears: 'Other years', allYearsOpen: 'Show years under every model',
+  yearsHint: 'Years are a guide per generation; in a changeover year a car can still be the old model.',
+  yearFrom: 'From', yearTo: 'Up to', add: 'Add', cancel: 'Cancel',
   allYears: 'all years', fromYear: (y) => `from ${y}`, upToYear: (y) => `up to ${y}`,
   yearWrong: 'Enter a year between 1950 and 2100; "up to" cannot be before "from".',
   priceFor: (what) => `Price ${what}`, more: 'More settings', proposal: 'proposal', inherited: (from) => `Comes from: ${from}`, general: 'general price',
 };
 
 type Vat = '' | 'incl' | 'excl';
+/** The panel gives table cells roomy padding; a grid of hundreds of prices needs rows half that height. */
+const tight = { paddingBlock: '0.2rem' };
 type Copy = typeof nl;
 
 /** One price in the grid: shows it, and turns into an input when clicked. */
@@ -116,6 +123,8 @@ export default function BrandGrid({ view, english, busy, send, onMore }: {
   const [split, setSplit] = useState<Record<string, boolean>>({});
   const [added, setAdded] = useState<Record<string, YearSpan[]>>({});
   const [adding, setAdding] = useState<{ key: string; from: string; to: string; wrong: boolean } | null>(null);
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [allOpen, setAllOpen] = useState(false);
   // One VAT answer for what is typed here: what every priced row already says, when they agree.
   const [vat, setVat] = useState<Vat>(() => {
     const known = new Set(prices.filter((r) => r.status !== 'vervallen' && r.vat_included != null).map((r) => r.vat_included));
@@ -135,9 +144,13 @@ export default function BrandGrid({ view, english, busy, send, onMore }: {
   }, [prices, service, make, needle]);
 
   const spanKey = (model: string | null) => `${service}|${make ? makeKey(make) : ''}|${model ? carKey(model) : ''}`;
+  const isOpen = (model: string | null) => opened[spanKey(model)] ?? allOpen;
+  /** Ranges with a price or added here always show; the ready-made generations show when the model is opened. */
   const spansOf = (model: string | null): YearSpan[] => {
-    const all = [...yearSpans(prices, service, make, model), ...(added[spanKey(model)] ?? [])];
-    return all.filter((s, i) => all.findIndex((o) => o[0] === s[0] && o[1] === s[1]) === i);
+    const ready: YearSpan[] = make && model && isOpen(model) ? generationYears(make, model) : [];
+    const all = [...yearSpans(prices, service, make, model), ...(added[spanKey(model)] ?? []), ...ready];
+    return all.filter((s, i) => all.findIndex((o) => o[0] === s[0] && o[1] === s[1]) === i)
+      .sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0) || (a[1] ?? 9999) - (b[1] ?? 9999));
   };
   const yearsText = ([from, to]: YearSpan) => (from != null && to != null ? `${from}–${to}` : from != null ? t.fromYear(from) : to != null ? t.upToYear(to) : t.allYears);
   const originOf = (row: PriceRow | null) => (row ? [row.make, row.model].filter(Boolean).join(' ') || t.general : '');
@@ -172,24 +185,32 @@ export default function BrandGrid({ view, english, busy, send, onMore }: {
   /** A model (or "all models") with its rows per range of years. */
   const carRows = (model: string | null, name: string, strong = false) => {
     const key = spanKey(model);
+    const open = isOpen(model);
+    const ready = make && model ? generationYears(make, model).length : 0;
     const line = (span: YearSpan, label: string, sub: boolean) => (
       <TableRow key={`${key}|${span[0]}|${span[1]}`} data-testid={sub ? 'grid-year-row' : 'grid-row'}>
-        <TableCell className={`py-1 ${sub ? 'text-muted-foreground pl-8 text-sm' : strong ? 'font-semibold' : 'font-medium'}`}>{label}</TableCell>
+        <TableCell style={tight} className={`${sub ? 'text-muted-foreground pl-8 text-sm' : strong ? 'font-semibold' : 'font-medium'}`}>{label}</TableCell>
         {columns.map((keyType) => {
           const spot: Spot = { serviceCode: service, keyType, make, model, fromYear: span[0], toYear: span[1] };
           const cell = cellOf(prices, spot);
           const what = [name, sub ? label : '', keyType ? t.keys[keyType] : ''].filter(Boolean).join(', ');
           return (
-            <TableCell key={keyType ?? 'any'} className="py-1">
+            <TableCell key={keyType ?? 'any'} style={tight}>
               <PriceCell cell={cell} t={t} disabled={busy} label={t.priceFor(what)} from={originOf(cell.inherited)}
                 onSave={(text) => save(spot, cell, text)} onMore={onMore} />
             </TableCell>
           );
         })}
-        <TableCell className="py-1 text-right">
+        <TableCell style={tight} className="text-right">
+          {!sub && make && open && (
+            <Button size="sm" variant="ghost" className="text-muted-foreground h-7" aria-label={`${t.otherYears}: ${name}`} title={t.otherYears}
+              onClick={() => setAdding({ key, from: '', to: '', wrong: false })}><Plus data-icon="inline-start" />{t.otherYears}</Button>
+          )}
           {!sub && make && (
-            <Button size="sm" variant="ghost" className="text-muted-foreground h-7" aria-label={`${t.addYears}: ${name}`}
-              onClick={() => setAdding({ key, from: '', to: '', wrong: false })}><Plus data-icon="inline-start" />{t.addYears}</Button>
+            <Button size="sm" variant="ghost" className="text-muted-foreground h-7" aria-expanded={open} aria-label={`${t.years}: ${name}`}
+              onClick={() => { setOpened({ ...opened, [key]: !open }); if (open && adding?.key === key) setAdding(null); }}>
+              {open ? <ChevronDown data-icon="inline-start" /> : <ChevronRight data-icon="inline-start" />}{t.years}{ready > 0 && <span className="tabular-nums"> ({ready})</span>}
+            </Button>
           )}
         </TableCell>
       </TableRow>
@@ -248,8 +269,11 @@ export default function BrandGrid({ view, english, busy, send, onMore }: {
         <label className="flex h-8 items-center gap-1.5">
           <input type="checkbox" checked={perKey} onChange={(e) => setSplit({ ...split, [service]: e.target.checked })} />{t.perKey}
         </label>
+        <label className="flex h-8 items-center gap-1.5">
+          <input type="checkbox" checked={allOpen} onChange={(e) => { setAllOpen(e.target.checked); setOpened({}); }} data-testid="grid-all-years" />{t.allYearsOpen}
+        </label>
       </div>
-      <p className="text-muted-foreground max-w-3xl text-xs">{t.hint}{vat === '' ? ` ${t.hintNoVat}` : ''}</p>
+      <p className="text-muted-foreground max-w-3xl text-xs">{t.hint}{vat === '' ? ` ${t.hintNoVat}` : ''} {t.yearsHint}</p>
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label={t.allMakes} data-testid="grid-makes">
         {chip('', t.allMakes, make == null, () => { setMake(null); setAdding(null); })}

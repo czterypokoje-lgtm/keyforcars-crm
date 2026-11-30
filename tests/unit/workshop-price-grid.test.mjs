@@ -73,3 +73,35 @@ test('rows per make for a service', () => {
   assert.equal(counts.get('lada'), 1);
   assert.equal(makeCounts(ROWS, 'behuizing-vervangen').get(''), 1);
 });
+
+/* ── Build years per generation (src/lib/workshopVehicleYears.ts) ── */
+const { LISTED_YEARS, generationYears, readRanges } = await import('../../src/lib/workshopVehicleYears.ts');
+
+test('the years notation: an open year runs until the next one, a closed range ends where it says', () => {
+  assert.deepEqual(readRanges('1998 2004-2008 2013'), [[1998, 2003], [2004, 2008], [2013, null]]);
+  assert.deepEqual(readRanges('2005-2014'), [[2005, 2014]]);
+  assert.deepEqual(readRanges('2019'), [[2019, null]]);
+});
+
+test('build years are found however the car is written, and a model that is not listed has none', () => {
+  assert.deepEqual(generationYears('VW', 'golf').at(-1), [2020, null]);
+  assert.equal(generationYears('mercedes', 'c klasse').length, 5);
+  assert.deepEqual(generationYears('Volkswagen', 'Golf GTI'), []);
+  assert.deepEqual(generationYears('Lada', 'Niva'), []);
+});
+
+test('every listed range belongs to a model in the template, in order and without overlap', () => {
+  const thisYear = new Date().getFullYear();
+  for (const { make, model, ranges } of LISTED_YEARS) {
+    const known = VEHICLE_MAKES.find((m) => m.make === make);
+    assert.ok(known?.models.includes(model), `${make} ${model} is not in the template`);
+    assert.ok(ranges.length > 0, `${make} ${model}`);
+    ranges.forEach(([from, to], i) => {
+      const where = `${make} ${model} ${JSON.stringify(ranges)}`;
+      assert.ok(Number.isInteger(from) && from >= 1970 && from <= thisYear, where);
+      assert.ok(to == null || (Number.isInteger(to) && to >= from && to <= thisYear), where);
+      if (i) assert.ok(ranges[i - 1][1] != null && ranges[i - 1][1] < from, `overlap: ${where}`);
+    });
+  }
+  assert.ok(LISTED_YEARS.length > 700);
+});
