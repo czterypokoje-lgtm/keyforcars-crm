@@ -40,7 +40,7 @@ Read-only, idempotent, server-only (no grants to anon / authenticated; select / 
 - nieuw gemiddelde = (voorraad × oud gemiddelde + aantal × kostprijs) ÷ (voorraad + aantal). Voorraad = alle locaties samen, ook quarantaine en bussen;
 - staat de voorraad op 0 of lager, dan wordt het gemiddelde gewoon de kostprijs van deze ontvangst.
 
-Het gemiddelde verandert **niet** bij verkoop, uitgifte, afschrijving, verplaatsen tussen locaties of een telverschil. Een ontvangst zónder prijs verandert het gemiddelde ook niet (de stuks tellen mee tegen het huidige gemiddelde). Een inkoopfactuur die achteraf een andere prijs zet, past alleen de laatste inkoopprijs aan, niet het gemiddelde.
+Het gemiddelde verandert **niet** bij verkoop, uitgifte, afschrijving, verplaatsen tussen locaties of een telverschil. Een ontvangst zónder prijs verandert het gemiddelde ook niet (de stuks tellen mee tegen het huidige gemiddelde). Een inkoopfactuur met regels (migratie 0149, zie `docs/inkoopfacturen.md`) die een andere prijs heeft dan de ontvangst, corrigeert het gemiddelde voor de stuks die nog op voorraad liggen; dat staat als *Herwaardering* in het grootboek. De oude upload van factuurregels (0096) past alleen de laatste inkoopprijs aan.
 
 **Wat er op de boeking staat.** Een verkoop, uitgifte, verplaatsing of telling zonder eigen kostprijs krijgt de gemiddelde kostprijs van dat moment (afgerond op centen) op de boeking. Is er nog geen gemiddelde bekend, dan blijft de kostprijs leeg (nooit € 0) en tonen de rapporten "geschat".
 

@@ -113,7 +113,7 @@ export default function SupplierCard({ supplier, balance, contacts, entries, ope
                       <TableCell className="text-right tabular-nums">{money(o.ordered_cents)}</TableCell>
                       <TableCell className="text-right tabular-nums">{money(o.received_cents)}</TableCell>
                       <TableCell className="text-right tabular-nums">{o.invoiced_cents ? money(o.invoiced_cents) : '—'}</TableCell>
-                      <TableCell>{o.status !== 'cancelled' && o.status !== 'draft' && <Button size="sm" variant="outline" onClick={() => setInvoiceFor(o.id)}>{t('Factuur boeken')}</Button>}</TableCell>
+                      <TableCell>{o.status !== 'cancelled' && o.status !== 'draft' && <Button asChild size="sm" variant="outline"><Link href={`/admin/inkoop/facturen?leverancier=${supplier.id}&po=${o.id}`}>{t('Factuur boeken')}</Link></Button>}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

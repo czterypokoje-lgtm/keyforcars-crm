@@ -99,6 +99,7 @@ const GROUPS: Group[] = [
         label: 'Geld', icon: Euro, office: true, children: [
           { label: 'Financieel overzicht', href: '/admin/financien' },
           { label: 'Inkoop', href: '/admin/inkoop' },
+          { label: 'Inkoopfacturen', href: '/admin/inkoop/facturen' },
           { label: 'Facturen', href: '/admin/facturen' },
           { label: 'Uitgaven', href: '/admin/uitgaven' },
           { label: 'Bank', href: '/admin/bank/transacties' },

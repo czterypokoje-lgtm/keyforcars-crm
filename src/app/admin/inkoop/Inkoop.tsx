@@ -108,7 +108,7 @@ function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office
         <Button size="sm" variant="outline" disabled={busy === `${order.id}/ref` || ref === (order.invoice_ref ?? '')}>{t('Opslaan')}</Button>
       </form>
       <a href={'/admin/uitgaven/nieuw?inkoop='+order.id} className="underline">{t('Niet-voorraadkosten registreren')}</a>
-      {order.supplier_id && order.status !== 'draft' && order.status !== 'cancelled' && <Link href={`/admin/leveranciers/${order.supplier_id}?po=${order.id}`} className="underline underline-offset-4">{t('Inkoopfactuur boeken (crediteur)')}</Link>}
+      {order.supplier_id && order.status !== 'draft' && order.status !== 'cancelled' && <Link href={`/admin/inkoop/facturen?leverancier=${order.supplier_id}&po=${order.id}`} className="underline underline-offset-4">{t('Inkoopfactuur boeken')}</Link>}
       {order.document_type && <a className="underline underline-offset-4" href={`${api}?document=${order.id}`} target="_blank" rel="noreferrer">{t('Factuur bekijken')}</a>}
       <label className={`cursor-pointer underline underline-offset-4 ${busy === `${order.id}/doc` ? 'pointer-events-none opacity-50' : ''}`}>
         {order.document_type ? t('Vervangen') : t('Factuur of bon toevoegen')}

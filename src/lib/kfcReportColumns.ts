@@ -113,6 +113,7 @@ export const MOVE_REASONS = [
   { id: 'received', nl: 'Ontvangst', en: 'Receipt' }, { id: 'sale', nl: 'Verkoop', en: 'Sale' }, { id: 'return', nl: 'Retour', en: 'Return' },
   { id: 'count', nl: 'Telling', en: 'Count' }, { id: 'transfer', nl: 'Verplaatsing', en: 'Transfer' }, { id: 'issue', nl: 'Uitgifte', en: 'Issue' },
   { id: 'correction', nl: 'Correctie', en: 'Correction' }, { id: 'assembly', nl: 'Montage', en: 'Assembly' },
+  { id: 'revaluation', nl: 'Herwaardering', en: 'Revaluation' },
 ];
 export const reasonLabel = (reason: string, english = false) => {
   const found = MOVE_REASONS.find((r) => r.id === reason);

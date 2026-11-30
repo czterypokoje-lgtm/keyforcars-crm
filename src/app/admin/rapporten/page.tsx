@@ -159,7 +159,7 @@ async function stockTab(days: number) {
   const value = rows.reduce((s, r) => s + Math.max(r.quantity, 0) * (r.kfc_articles?.purchase_price_cents ?? 0), 0) / 100;
   const unpriced = rows.filter((r) => r.quantity > 0 && r.kfc_articles?.purchase_price_cents == null).length;
   const low = rows.filter((r) => r.minimum != null && r.quantity <= r.minimum).length;
-  const label: Record<string, string> = { count: 'Telling', sale: 'Verkoop', return: 'Retour', received: 'Ontvangst', transfer: 'Verplaatsing', correction: 'Correctie', issue: 'Uitgifte', assembly: 'Montage' };
+  const label: Record<string, string> = { count: 'Telling', sale: 'Verkoop', return: 'Retour', received: 'Ontvangst', transfer: 'Verplaatsing', correction: 'Correctie', issue: 'Uitgifte', assembly: 'Montage', revaluation: 'Herwaardering' };
   return (
     <>
       <StatGrid>
