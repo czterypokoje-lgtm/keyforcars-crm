@@ -23,6 +23,14 @@ type Body = Record<string, unknown>;
 const isBody = (value: unknown): value is Body => !!value && typeof value === 'object' && !Array.isArray(value);
 const positiveId = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0;
 
+/**
+ * The test ping WooCommerce sends once when a webhook is saved: a plain form
+ * body `webhook_id=<number>` with no signature. Only that exact shape counts.
+ */
+export function isWooPing(raw: string): boolean {
+  return /^webhook_id=\d+$/.test(raw);
+}
+
 /** The resource id of a delivery, or null. */
 export function wooResourceId(payload: unknown): number | null {
   return isBody(payload) && positiveId(payload.id) ? payload.id : null;

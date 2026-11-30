@@ -3,6 +3,7 @@ import { IS_KEYFORCARS } from '@/config/install';
 import { isWooShop, verifyWebhook } from '@/lib/kfcWoo';
 import { drainEvents, handleDirect, processEvent, storeEvent } from '@/lib/kfcWooEvents';
 import { runStockPush } from '@/lib/kfcWooStock';
+import { isWooPing } from '@/lib/kfcWooTopics';
 
 export const runtime = 'nodejs';
 
@@ -12,7 +13,8 @@ export const runtime = 'nodejs';
  * (src/lib/kfcWooTopics.ts). Orders and registered customers are handled, any
  * other topic is stored and ignored.
  *
- * Signature first (HMAC-SHA256 of the raw body, base64). Then the delivery is
+ * The unsigned save-time ping is answered first (isWooPing). Then the
+ * signature (HMAC-SHA256 of the raw body, base64). Then the delivery is
  * stored in kfc_woo_events (migration 0149) before the 200 goes out, and
  * handled in after(). WooCommerce sends an event once and disables a webhook
  * after 5 failures in a row, so nothing here surfaces as a non-2xx: a stored
@@ -25,9 +27,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ sho
   const { shop } = await params;
   if (!isWooShop(shop)) return new Response(null, { status: 404 });
   const raw = await request.text();
+  // Saving a webhook in WooCommerce sends one UNSIGNED test ping, body exactly
+  // `webhook_id=<number>`. Answer it before the signature check, or the shop
+  // shows "levering URL geeft reactie code: 401". Nothing is stored or done for
+  // it. Every other unsigned body still gets 401.
+  if (isWooPing(raw)) return Response.json({ ok: true, ping: true });
   if (!verifyWebhook(shop, raw, request.headers.get('x-wc-webhook-signature'))) return new Response('bad signature', { status: 401 });
-  // WooCommerce pings the URL once on creation with no JSON body.
-  if (!raw || raw.startsWith('webhook_id=')) return Response.json({ ok: true });
+  if (!raw) return Response.json({ ok: true });
   let payload: unknown;
   try { payload = JSON.parse(raw); } catch { return Response.json({ ok: false }, { status: 200 }); }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return Response.json({ ok: true });

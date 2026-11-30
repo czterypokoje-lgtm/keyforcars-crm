@@ -3,7 +3,7 @@
 //   node --test tests/unit/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FORM_TOPIC, isWooOrderBody, wooAction, wooResourceId } from '../../src/lib/kfcWooTopics.ts';
+import { FORM_TOPIC, isWooOrderBody, isWooPing, wooAction, wooResourceId } from '../../src/lib/kfcWooTopics.ts';
 
 const ORDER = { id: 501, number: '501', status: 'processing', date_modified_gmt: '2026-11-30T10:00:00', line_items: [], billing: { email: 'koper@example.test' } };
 const CUSTOMER = { id: 42, email: 'koper@example.test', first_name: 'Test', last_name: 'Koper', date_modified_gmt: '2026-11-30T10:00:00', billing: {} };
@@ -61,4 +61,13 @@ test('malformed bodies are ignored, whatever the topic says', () => {
     assert.equal(wooResourceId(body), null);
   }
   assert.equal(wooResourceId(ORDER), 501);
+});
+
+test('only the unsigned save-time ping body counts as a ping', () => {
+  // Saving a webhook in WooCommerce posts exactly this, without a signature; the route answers it with 200.
+  assert.equal(isWooPing('webhook_id=1'), true);
+  assert.equal(isWooPing('webhook_id=12345'), true);
+  // Anything else unsigned must still meet the signature check (and its 401).
+  for (const raw of ['webhook_id=1&x=y', 'webhook_id=', 'webhook_id=abc', ' webhook_id=1', 'webhook_id=1\n', JSON.stringify(ORDER), ''])
+    assert.equal(isWooPing(raw), false, JSON.stringify(raw));
 });
