@@ -9,6 +9,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
  * Credentials come from the environment, one pair per shop:
  *   WOO_<SHOP>_KEY, WOO_<SHOP>_SECRET          REST API key (read/write)
  *   WOO_<SHOP>_WEBHOOK_SECRET                  the webhook's secret
+ *   WOO_<SHOP>_FORM_SECRET                     the site forms' secret (optional; forms are off without it)
  * with <SHOP> = KEYFORCARS, KLAPSLEUTELS. The owner creates them in
  * WooCommerce (Settings → Advanced → REST API) and pastes them into Vercel.
  *
@@ -36,13 +37,19 @@ export function wooSetting(shop: WooShop, name: string): string {
 }
 
 export function wooCredentials(shop: WooShop) {
-  return { key: wooSetting(shop, 'KEY'), secret: wooSetting(shop, 'SECRET'), webhook: wooSetting(shop, 'WEBHOOK_SECRET') };
+  return {
+    key: wooSetting(shop, 'KEY'), secret: wooSetting(shop, 'SECRET'), webhook: wooSetting(shop, 'WEBHOOK_SECRET'),
+    /** The site forms' own secret (/api/woo/<shop>/form), sent as a header by the form plugin. */
+    form: wooSetting(shop, 'FORM_SECRET'),
+  };
 }
 export const wooConfigured = (shop: WooShop) => { const c = wooCredentials(shop); return !!(c.key && c.secret); };
 
 interface WooLine { id: number; sku: string; name: string; quantity: number; total: string; total_tax: string; price: number | string }
 export interface WooOrder {
   id: number; number: string; status: string; currency: string;
+  /** The shop account that placed it; 0 for a guest checkout. */
+  customer_id?: number;
   date_created_gmt: string; date_modified_gmt: string; date_paid_gmt: string | null;
   total: string; total_tax: string; shipping_total: string; shipping_tax: string;
   billing?: { email?: string; country?: string; phone?: string; first_name?: string; last_name?: string; company?: string; address_1?: string; address_2?: string; postcode?: string; city?: string };
@@ -112,12 +119,31 @@ async function syncRefunds(shop: WooShop, order: WooOrder, orderId: string) {
   }
 }
 
-/** Store or refresh one order. Returns 'inserted' | 'updated' | 'unchanged'. */
-export async function upsertOrder(shop: WooShop, order: WooOrder): Promise<'inserted' | 'updated' | 'unchanged'> {
+/**
+ * The buyer of an order (migration 0149): one kfc_shop_customers row per e-mail
+ * address (or phone number), refreshed from the newest order. Never fails the
+ * import: before 0149 is applied the function does not exist, and whatever is
+ * missed here the nightly backfill links.
+ */
+async function linkCustomer(orderId: string): Promise<void> {
+  try {
+    const { error } = await createSupabaseAdminClient().rpc('kfc_link_order_customer', { p_order: orderId });
+    if (error) console.warn(`[kfc-woo] customer of order ${orderId} not linked: ${error.message}`);
+  } catch (cause) {
+    console.warn(`[kfc-woo] customer of order ${orderId} not linked: ${(cause as Error).message}`);
+  }
+}
+
+/**
+ * Store or refresh one order. Returns 'inserted' | 'updated' | 'unchanged'.
+ * `force` skips the "only when the shop's copy is newer" rule (an order taken
+ * back out of the bin must overwrite the 'trash' the CRM wrote itself).
+ */
+export async function upsertOrder(shop: WooShop, order: WooOrder, options: { force?: boolean } = {}): Promise<'inserted' | 'updated' | 'unchanged'> {
   const db = createSupabaseAdminClient();
   const modified = gmt(order.date_modified_gmt)!;
   const existing = await db.from('kfc_shop_orders').select('id, modified_at, fulfilment').eq('shop', shop).eq('woo_order_id', order.id).maybeSingle();
-  if (existing.data && Date.parse(existing.data.modified_at) >= Date.parse(modified)) {
+  if (existing.data && !options.force && Date.parse(existing.data.modified_at) >= Date.parse(modified)) {
     await syncRefunds(shop, order, existing.data.id);
     return 'unchanged';
   }
@@ -156,7 +182,26 @@ export async function upsertOrder(shop: WooShop, order: WooOrder): Promise<'inse
     if (result.error) throw new Error(`Lines ${shop}#${order.number}: ${result.error.message}`);
   }
   await syncRefunds(shop, order, orderId);
+  await linkCustomer(orderId);
   return existing.data ? 'updated' : 'inserted';
+}
+
+/**
+ * The shop binned or deleted an order (order.deleted carries only the id, and
+ * the REST list no longer returns it, so the nightly reconcile cannot see it).
+ * An order that has not shipped is closed like a cancelled one, which releases
+ * its reservations (triggers 0091/0092). A shipped order is a sale that
+ * happened and is left as it is.
+ */
+export async function markOrderDeleted(shop: WooShop, wooOrderId: number): Promise<'closed' | 'kept' | 'unknown'> {
+  const db = createSupabaseAdminClient();
+  const existing = await db.from('kfc_shop_orders').select('id, fulfilment').eq('shop', shop).eq('woo_order_id', wooOrderId).maybeSingle();
+  if (existing.error) throw new Error(`Order ${shop}#${wooOrderId}: ${existing.error.message}`);
+  if (!existing.data) return 'unknown';
+  if (!['open', 'picked'].includes(existing.data.fulfilment)) return 'kept';
+  const { error } = await db.from('kfc_shop_orders').update({ status: 'trash' }).eq('id', existing.data.id);
+  if (error) throw new Error(`Order ${shop}#${wooOrderId}: ${error.message}`);
+  return 'closed';
 }
 
 /** One page of up to 100 orders. `after` and `modifiedAfter` are ISO strings. */

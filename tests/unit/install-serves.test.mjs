@@ -18,6 +18,8 @@ const TABLE = [
   ['/admin/overzicht', true],
   ['/admin/orders', true],
   ['/admin/klanten', true],
+  ['/admin/klanten/webshop', true],
+  ['/admin/klanten/webshop/00000000-0000-4000-8000-000000000000', true],
   ['/admin/voorraad', true],
   ['/admin/voorraad/montage', true],
   ['/admin/bestellingen/picken', true],
@@ -41,6 +43,7 @@ const TABLE = [
   ['/api/admin/kfc-period', true], // period lock: GET office, POST owner
   ['/api/admin/workshop/appointments', true],
   ['/api/woo/orders', true],
+  ['/api/woo/keyforcars.nl/form', true], // site forms (Contact Form 7), secret-checked in the route
   ['/api/cron/kfc-reconcile', true],
   ['/api/agent/workshop', true],
   ['/api/webhooks/resend', true],

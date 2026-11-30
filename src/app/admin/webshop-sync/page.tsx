@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { IS_KEYFORCARS } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { requireOfficeUser } from '@/lib/crmSession';
+import { eventStatus } from '@/lib/kfcWooEvents';
 import { syncStatus, type PushMode } from '@/lib/kfcWooStock';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -22,7 +23,7 @@ const when = (value: string | null | undefined) => (value ? WHEN.format(new Date
 export default async function WebshopSyncPage() {
   if (!IS_KEYFORCARS || CRM_PREVIEW) notFound();
   await requireOfficeUser('/admin/webshop-sync');
-  const status = await syncStatus();
+  const [status, events] = await Promise.all([syncStatus(), eventStatus()]);
   const anyActive = status.shops.some((shop) => shop.mode !== 'off');
   return (
     <div className="flex flex-col gap-6">
@@ -56,6 +57,52 @@ export default async function WebshopSyncPage() {
           </Card>
         ))}
       </div>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Meldingen van de webshops (webhooks)</CardTitle>
+          <CardDescription>
+            {events.available ? (
+              <>
+                Elke melding van een webshop (bestelling, klant, contactformulier) wordt eerst opgeslagen en daarna verwerkt. {events.waiting} in behandeling, {events.failed.length} mislukt
+                {events.failed.length > 0 && ' (worden vanzelf opnieuw geprobeerd)'}.{' '}
+                <Link className="underline underline-offset-2" href="/admin/klanten/webshop">{events.customers} webshopklanten</Link>
+                {events.ordersWithoutCustomer > 0 && `, ${events.ordersWithoutCustomer} bestellingen zonder klant (geen e-mail of telefoon, of nog niet gekoppeld)`}.
+              </>
+            ) : 'Databasemigratie 0149 is nog niet toegepast: meldingen worden direct verwerkt, zonder opslag en zonder herhaalpoging.'}
+          </CardDescription>
+        </CardHeader>
+        {events.available && (
+          <CardContent className="grid gap-4">
+            <div className="grid gap-2 text-sm md:grid-cols-3">
+              {events.shops.map((shop) => (
+                <div key={shop.shop}>
+                  <span className="font-medium">{shop.shop}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    {shop.lastAt ? `Laatste melding ${when(shop.lastAt)}${shop.lastTopic ? ` (${shop.lastTopic})` : ''} · ${shop.last24h} in 24 uur` : 'Nog geen melding ontvangen'}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {events.failed.length > 0 && (
+              <Table>
+                <TableHeader><TableRow><TableHead>Ontvangen</TableHead><TableHead>Webshop</TableHead><TableHead>Melding</TableHead><TableHead className="text-right">Pogingen</TableHead><TableHead>Volgende poging</TableHead><TableHead>Fout</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {events.failed.map((row) => (
+                    <TableRow key={row.id}>
+                      <TableCell className="whitespace-nowrap">{when(row.received_at)}</TableCell>
+                      <TableCell>{row.shop}</TableCell>
+                      <TableCell className="whitespace-nowrap">{row.topic || '—'}{row.resource_id ? ` #${row.resource_id}` : ''}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.attempts}</TableCell>
+                      <TableCell className="whitespace-nowrap">{row.attempts >= 8 ? 'Opgegeven' : when(row.next_attempt_at)}</TableCell>
+                      <TableCell className="text-muted-foreground max-w-md truncate text-xs">{row.error}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        )}
+      </Card>
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Wachtrij</CardTitle>
