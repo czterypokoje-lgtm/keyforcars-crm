@@ -4,8 +4,8 @@ import { BRAND, WAREHOUSE } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { requireOfficeUser } from '@/lib/crmSession';
 import {
-  billableOrderLines, getPurchaseInvoice, listPurchaseInvoices, receivedNotInvoiced,
-  type BillableOrderLine, type PurchaseInvoice, type PurchaseInvoiceLine, type ReceivedNotInvoiced,
+  billableOrderLines, chargeTargets, getPurchaseInvoice, listPurchaseInvoices, orderExpenses, receivedNotInvoiced,
+  type BillableOrderLine, type ChargeTarget, type OrderExpense, type PurchaseInvoice, type PurchaseInvoiceDetail, type ReceivedNotInvoiced,
 } from '@/lib/kfcPurchaseInvoices';
 import { supplierOptions } from '@/lib/kfcSuppliers';
 import PurchaseInvoices from './PurchaseInvoices';
@@ -21,6 +21,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
  *   /admin/inkoop/facturen                         the list, and what was received but not billed yet
  *   ?leverancier=<id>[&po=<order>]                 a new invoice for that supplier (the order's lines prefilled)
  *   ?id=<invoice>                                  a draft to finish, or a booked invoice with its three-way match
+ * The editor also gets the confirmed invoices a cost invoice can be spread over (0150), and the
+ * non-stock expenses already booked on the orders involved (0128), to warn against double freight.
  */
 export default async function PurchaseInvoicesPage({ searchParams }: { searchParams: Promise<{ id?: string; leverancier?: string; po?: string }> }) {
   if (!WAREHOUSE || CRM_PREVIEW) notFound();
@@ -33,9 +35,11 @@ export default async function PurchaseInvoicesPage({ searchParams }: { searchPar
   let invoices: PurchaseInvoice[] = [];
   let open: ReceivedNotInvoiced[] = [];
   let suppliers: Awaited<ReturnType<typeof supplierOptions>> = [];
-  let current: { invoice: PurchaseInvoice; lines: PurchaseInvoiceLine[] } | null = null;
+  let current: PurchaseInvoiceDetail | null = null;
   let supplier = query.leverancier && uuid.test(query.leverancier) ? query.leverancier : null;
   let orderLines: BillableOrderLine[] = [];
+  let targets: ChargeTarget[] = [];
+  let expenses: OrderExpense[] = [];
   try {
     if (id) {
       current = await getPurchaseInvoice(id);
@@ -44,12 +48,17 @@ export default async function PurchaseInvoicesPage({ searchParams }: { searchPar
     }
     // The editor (a new invoice or a draft) needs the supplier's order lines; the list needs the overview.
     const editing = supplier !== null && (!current || current.invoice.status === 'draft');
-    [suppliers, orderLines, invoices, open] = await Promise.all([
+    [suppliers, orderLines, targets, invoices, open] = await Promise.all([
       supplierOptions(),
       editing ? billableOrderLines(supplier!) : Promise.resolve([]),
+      editing ? chargeTargets() : Promise.resolve([]),
       editing || current ? Promise.resolve([]) : listPurchaseInvoices(),
       editing || current ? Promise.resolve([]) : receivedNotInvoiced(),
     ]);
+    if (editing) {
+      const orders = [...orderLines.map((line) => line.po_id), ...targets.flatMap((target) => target.lines.map((line) => line.po_id ?? ''))];
+      expenses = await orderExpenses(orders);
+    }
   } catch (cause) {
     // notFound() throws on purpose; anything else is shown instead of a crash (e.g. migration 0149 not applied yet).
     if (cause && typeof cause === 'object' && 'digest' in cause) throw cause;
@@ -64,7 +73,7 @@ export default async function PurchaseInvoicesPage({ searchParams }: { searchPar
       </div>
       {error
         ? <p className="text-destructive text-sm">{error}</p>
-        : <PurchaseInvoices invoices={invoices} open={open} suppliers={suppliers} current={current} supplier={supplier} orderLines={orderLines} preselectOrder={po} />}
+        : <PurchaseInvoices invoices={invoices} open={open} suppliers={suppliers} current={current} supplier={supplier} orderLines={orderLines} preselectOrder={po} targets={targets} expenses={expenses} />}
     </>
   );
 }

@@ -2,14 +2,17 @@ import { WAREHOUSE } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { requireOfficeUserApi } from '@/lib/crmSession';
 import { StockError } from '@/lib/kfcInventory';
-import { billableOrderLines, cancelPurchaseInvoice, confirmPurchaseInvoice, getPurchaseInvoice, listPurchaseInvoices, savePurchaseInvoice } from '@/lib/kfcPurchaseInvoices';
+import { rateFor } from '@/lib/kfcFx';
+import { billableOrderLines, cancelPurchaseInvoice, chargeTargets, confirmPurchaseInvoice, getPurchaseInvoice, listPurchaseInvoices, savePurchaseInvoice } from '@/lib/kfcPurchaseInvoices';
 
 export const runtime = 'nodejs';
 
 /**
  * Purchase invoices with lines (0149): office only, everything here carries prices.
  * GET ?id=<invoice> one invoice with its three-way match; ?orderlines=<supplier> what that
- * supplier can still bill; otherwise the list (?supplier=<id> narrows it).
+ * supplier can still bill; ?rate=USD&date=2026-11-20 the ECB rate for that day (0150; { rate: null }
+ * when there is none); ?targets=1 confirmed invoices of the last 120 days with goods lines, which a
+ * cost invoice can be spread over; otherwise the list (?supplier=<id> narrows it).
  * POST save (draft), confirm (book: retry-safe, a confirmed invoice answers "already"), cancel.
  */
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -32,6 +35,13 @@ export async function GET(request: Request) {
       const found = isId(id) ? await getPurchaseInvoice(id) : null;
       return found ? reply(found) : reply({ error: 'Inkoopfactuur niet gevonden.' }, 404);
     }
+    const currency = params.get('rate');
+    if (currency !== null) {
+      const date = params.get('date') ?? '';
+      if (!/^[A-Z]{3}$/.test(currency) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) return reply({ error: 'Ongeldige valuta of datum.' }, 400);
+      return reply((await rateFor(currency, date)) ?? { rate: null });
+    }
+    if (params.get('targets') !== null) return reply({ targets: await chargeTargets() });
     const orderlines = params.get('orderlines');
     if (orderlines !== null) {
       if (!isId(orderlines)) return reply({ error: 'Ongeldige leverancier.' }, 400);
@@ -61,6 +71,10 @@ export async function POST(request: Request) {
           id: input.id ?? null, supplier: input.supplier, invoice_ref: input.invoice_ref,
           invoice_date: text(input.invoice_date), due_date: text(input.due_date),
           total_cents: Number(input.total_cents), vat_cents: Number(input.vat_cents ?? 0), note: text(input.note),
+          currency: text(input.currency) ?? 'EUR', fx_rate: Number(input.fx_rate ?? 1), fx_rate_date: text(input.fx_rate_date),
+          fx_source: input.fx_source === 'ecb' ? 'ecb' : 'manual',
+          charge_basis: input.charge_basis === 'quantity' || input.charge_basis === 'none' ? input.charge_basis : 'value',
+          targets: Array.isArray(input.targets) ? input.targets.filter(isId) : [],
           lines: input.lines.map((line: Record<string, unknown>) => ({
             kind: line?.kind === 'charge' ? 'charge' : 'goods',
             po_line_id: text(line?.po_line_id), article_code: text(line?.article_code), description: text(line?.description),
