@@ -116,6 +116,7 @@ const KEYFORCARS_OUTSIDE = [
   '/api/cron/kfc-reconcile', // nightly import check (CRON_SECRET)
   '/api/cron/kfc-woo-stock', // stock push to the Woo shops (CRON_SECRET; off until WOO_<SHOP>_STOCK_PUSH is set)
   '/api/agent/workshop', // ElevenLabs Workshop Service tools (KFC_WORKSHOP_AGENT_TOKEN); other /api/agent routes stay closed
+  '/api/elevenlabs', // ElevenLabs post-call webhook (HMAC-checked in the route); without this the proxy 404s it and no call ever reaches /admin/gesprekken
   '/api/webhooks/resend', // Resend inbound e-mail for Gesprekken (signature-checked); Meta WhatsApp stays closed
   '/api/chat', // webshop chat on keyforcars.nl and klapsleutels.nl (CORS to those shops; 404 until CHAT_AGENT_ENABLED=1)
   '/_next', // dev reload
