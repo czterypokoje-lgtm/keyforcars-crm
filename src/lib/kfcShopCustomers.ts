@@ -2,7 +2,7 @@ import 'server-only';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 /*
- * Webshop customers (migration 0149): the buyers of the WooCommerce shops, one
+ * Webshop customers (migration 0151): the buyers of the WooCommerce shops, one
  * row per e-mail address, built from the orders (kfc_link_order_customer).
  * Read-only here. These are not the ledger accounts of kfcReceivables.ts
  * (kfc_customers, B2B): a webshop buyer has no balance and no credit terms.
@@ -34,7 +34,7 @@ export const cleanSearch = (value: string | null | undefined) => (value ?? '').r
 
 /**
  * Most recently seen first. `available` is false when the view cannot be read
- * (migration 0149 not applied), so the screen can say so instead of failing.
+ * (migration 0151 not applied), so the screen can say so instead of failing.
  */
 export async function listShopCustomers(query?: string, limit = 200): Promise<{ rows: ShopCustomer[]; total: number; available: boolean }> {
   const search = cleanSearch(query);
@@ -64,7 +64,7 @@ export async function getShopCustomer(id: string): Promise<{ customer: ShopCusto
   };
 }
 
-/** The buyer of one order, for the link on the order screen. Null when unknown or before 0149. */
+/** The buyer of one order, for the link on the order screen. Null when unknown or before 0151. */
 export async function shopCustomerOfOrder(orderId: string): Promise<{ id: string; name: string | null; email: string | null; orders: number } | null> {
   if (!UUID.test(orderId)) return null;
   const db = createSupabaseAdminClient();

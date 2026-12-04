@@ -17,7 +17,7 @@ const DAY = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'short', y
 const MONEY = new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' });
 const LIMIT = 200;
 
-/** The buyers of the webshops, built from their orders (migration 0149). */
+/** The buyers of the webshops, built from their orders (migration 0151). */
 export default async function WebshopCustomersPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   if (!IS_KEYFORCARS || CRM_PREVIEW) notFound();
   await requireOfficeUser('/admin/klanten/webshop');
@@ -34,7 +34,7 @@ export default async function WebshopCustomersPage({ searchParams }: { searchPar
         worden bijgewerkt zodra de webshop een nieuwe of gewijzigde bestelling doorgeeft.
       </p>
       {!available ? (
-        <Card><CardHeader><CardTitle className="text-base">Nog niet beschikbaar</CardTitle><CardDescription>Databasemigratie 0149 is nog niet toegepast op deze installatie.</CardDescription></CardHeader></Card>
+        <Card><CardHeader><CardTitle className="text-base">Nog niet beschikbaar</CardTitle><CardDescription>Databasemigratie 0151 is nog niet toegepast op deze installatie.</CardDescription></CardHeader></Card>
       ) : (
         <Card>
           <CardHeader>

@@ -15,11 +15,11 @@ export const runtime = 'nodejs';
  *
  * The unsigned save-time ping is answered first (isWooPing). Then the
  * signature (HMAC-SHA256 of the raw body, base64). Then the delivery is
- * stored in kfc_woo_events (migration 0149) before the 200 goes out, and
+ * stored in kfc_woo_events (migration 0151) before the 200 goes out, and
  * handled in after(). WooCommerce sends an event once and disables a webhook
  * after 5 failures in a row, so nothing here surfaces as a non-2xx: a stored
  * event that fails is retried from the inbox, and when the inbox itself cannot
- * be reached the delivery is handled directly, as before 0149. The nightly
+ * be reached the delivery is handled directly, as before 0151. The nightly
  * reconcile stays the last net for orders.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ shop: string }> }) {
