@@ -16,7 +16,7 @@
  * The values are read from the environment and never printed.
  *
  * --topics: the CRM that is live must understand what you switch on. Before the receiver that reads
- * X-WC-Webhook-Topic is deployed (migration 0149, src/app/api/woo/[shop]/route.ts), register only
+ * X-WC-Webhook-Topic is deployed (migration 0151, src/app/api/woo/[shop]/route.ts), register only
  * order.created,order.updated: the old receiver stores every delivery as an order.
  *
  * WooCommerce disables a webhook after 5 failed deliveries and tells nobody; running this without

@@ -120,9 +120,9 @@ async function syncRefunds(shop: WooShop, order: WooOrder, orderId: string) {
 }
 
 /**
- * The buyer of an order (migration 0149): one kfc_shop_customers row per e-mail
+ * The buyer of an order (migration 0151): one kfc_shop_customers row per e-mail
  * address (or phone number), refreshed from the newest order. Never fails the
- * import: before 0149 is applied the function does not exist, and whatever is
+ * import: before 0151 is applied the function does not exist, and whatever is
  * missed here the nightly backfill links.
  */
 async function linkCustomer(orderId: string): Promise<void> {

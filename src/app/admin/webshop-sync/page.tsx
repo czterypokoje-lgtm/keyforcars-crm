@@ -68,7 +68,7 @@ export default async function WebshopSyncPage() {
                 <Link className="underline underline-offset-2" href="/admin/klanten/webshop">{events.customers} webshopklanten</Link>
                 {events.ordersWithoutCustomer > 0 && `, ${events.ordersWithoutCustomer} bestellingen zonder klant (geen e-mail of telefoon, of nog niet gekoppeld)`}.
               </>
-            ) : 'Databasemigratie 0149 is nog niet toegepast: meldingen worden direct verwerkt, zonder opslag en zonder herhaalpoging.'}
+            ) : 'Databasemigratie 0151 is nog niet toegepast: meldingen worden direct verwerkt, zonder opslag en zonder herhaalpoging.'}
           </CardDescription>
         </CardHeader>
         {events.available && (
