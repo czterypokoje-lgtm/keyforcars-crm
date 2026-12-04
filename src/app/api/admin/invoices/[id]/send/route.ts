@@ -6,7 +6,6 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { buildInvoicePdf, type PdfInvoice, type PdfLine } from '@/lib/opsInvoicePdf';
 import { sendMail } from '@/lib/email';
 import { IS_KEYFORCARS } from '@/config/install';
-import { SITE_CONFIG } from '@/config/site.config';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,7 +60,8 @@ ${invoice.biller_name}`;
     to,
     subject: `Factuur ${invoice.invoice_number} van ${invoice.biller_name}`,
     text,
-    replyTo: invoice.biller_email || SITE_CONFIG.email,
+    /* No biller address: deliverMail picks the install's own reply address, never another install's. */
+    replyTo: invoice.biller_email || undefined,
     attachments: [{ filename: `Factuur-${invoice.invoice_number}.pdf`, content: Buffer.from(pdf).toString('base64') }],
   });
   if (!sent) return NextResponse.json({ error: 'De mail kon niet worden verstuurd. Controleer RESEND_API_KEY en het afzenderadres.' }, { status: 502 });

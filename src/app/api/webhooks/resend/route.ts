@@ -1,16 +1,21 @@
 import { NextResponse, after } from 'next/server';
-import { fetchReceivedEmail, isAutomated, stripQuoted, verifySvix } from '@/lib/inbox/emailIn';
-import { afterInbound } from '@/lib/inbox/handleInbound';
-import { addMessage, emailThread } from '@/lib/inbox/store';
+import { verifySvix } from '@/lib/inbox/emailIn';
+import { drainEmailEvents, recordEmailEvent } from '@/lib/inbox/emailIntake';
+import { isResendId } from '@/lib/inbox/emailParse';
 
 export const dynamic = 'force-dynamic';
-/* The model call behind a draft can take a minute; the default limit would cut it off mid-reply. */
+/* The answer is immediate; processing and the assistant's draft run in after() within this limit. */
 export const maxDuration = 120;
 
 /**
  * Resend `email.received` webhook: a mail forwarded from the office mailbox
- * has arrived at the CRM address. Signature-checked (Svix), then the body is
- * fetched from Resend — the webhook itself carries only the envelope.
+ * has arrived at the CRM address.
+ *
+ * The one rule (0152): answer 200 only once the mail is safely recorded in
+ * inbox_email_events, and right after that. Anything before it fails with a
+ * non-200, so Resend retries (for about a day). Everything after it — fetching
+ * the body, storing the message, copying attachments — runs after the answer
+ * and may fail too, but then the event is retried by /api/cron/inbox-email.
  */
 export async function POST(request: Request) {
   const raw = await request.text();
@@ -19,44 +24,56 @@ export async function POST(request: Request) {
   if (!verifySvix(raw, request.headers, secret)) {
     return NextResponse.json({ error: 'Ongeldige handtekening' }, { status: 401 });
   }
-  let event: { type?: string; data?: { email_id?: string } };
+  let event: { type?: string; created_at?: string; data?: Record<string, unknown> };
   try {
     event = JSON.parse(raw);
   } catch {
     return NextResponse.json({ error: 'Ongeldige aanvraag' }, { status: 400 });
   }
-  if (event.type !== 'email.received' || !event.data?.email_id) return NextResponse.json({ ok: true, ignored: event.type ?? null });
+  /* Delivery events (email.delivered, .bounced …) for our own replies come in phase 3. */
+  if (event.type !== 'email.received') return NextResponse.json({ ok: true, ignored: event.type ?? null });
 
-  const mail = await fetchReceivedEmail(event.data.email_id);
-  if (!mail || !mail.from) return NextResponse.json({ ok: true, ignored: 'unreadable' });
+  const data = event.data ?? {};
+  /* Signed by Resend but without an id: nothing we could ever fetch, so a retry would not help. */
+  if (!isResendId(data.email_id)) {
+    console.error('[resend] email.received without a usable email_id', JSON.stringify(data).slice(0, 300));
+    return NextResponse.json({ ok: true, ignored: 'no-email-id' });
+  }
 
-  /* Our own outbound address, bounces and auto-replies never become conversations. */
-  const own = (process.env.MAIL_FROM ?? '').match(/<([^>]+)>/)?.[1]?.toLowerCase() ?? (process.env.MAIL_FROM ?? '').toLowerCase();
-  if ((own && mail.from === own) || isAutomated(mail)) return NextResponse.json({ ok: true, ignored: 'automated' });
-
-  const body = stripQuoted(mail.text) || mail.text.trim();
-  if (!body && !mail.attachments.length) return NextResponse.json({ ok: true, ignored: 'empty' });
-
+  let recorded: { id: string; created: boolean };
   try {
-    const thread = await emailThread({
-      email: mail.from,
-      name: mail.fromName,
-      subject: mail.subject.replace(/^\s*(fwd?|re|aw|wg)\s*:\s*/gi, '').trim() || null,
-      messageId: mail.messageId,
-      references: mail.references,
+    recorded = await recordEmailEvent({
+      emailId: data.email_id,
+      svixId: request.headers.get('svix-id'),
+      source: 'webhook',
+      envelope: data,
+      receivedAt: data.created_at ?? event.created_at,
     });
-    const stored = await addMessage(thread, {
-      direction: 'in',
-      author: 'customer',
-      body: body || '[alleen bijlagen]',
-      external_id: `resend:${mail.id}`,
-      message_id: mail.messageId,
-      meta: { subject: mail.subject, attachments: mail.attachments.map((a) => a.filename), to: mail.to },
-    });
-    if (stored) after(() => afterInbound(thread, stored));
   } catch (error) {
-    console.error('[resend] inbound failed', error);
+    console.error('[resend] could not record inbound mail; Resend will retry', error);
     return NextResponse.json({ error: 'Opslaan mislukt' }, { status: 500 });
   }
-  return NextResponse.json({ ok: true });
+
+  /*
+   * Recorded: from here on the mail cannot be lost. Answer now — a webhook
+   * sender waits only seconds, and a slow answer counts as a failure that can
+   * get the endpoint switched off — and process right after the answer.
+   * Whatever does not finish here, the cron picks up (lease, then retry).
+   */
+  after(async () => {
+    const followups: Promise<void>[] = [];
+    try {
+      await drainEmailEvents({
+        budgetMs: 50_000,
+        onlyId: recorded.id,
+        schedule: (task) => {
+          followups.push(task().catch((error) => console.error('[resend] follow-up failed', error)));
+        },
+      });
+    } catch (error) {
+      console.error('[resend] processing deferred to the cron', error);
+    }
+    await Promise.allSettled(followups);
+  });
+  return NextResponse.json({ ok: true, event: recorded.id, duplicate: !recorded.created });
 }

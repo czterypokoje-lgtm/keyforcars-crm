@@ -3,6 +3,7 @@
   "framework": "nextjs",
   "crons": [
     { "path": "/api/cron/openai-paid-jobs", "schedule": "0 7 * * *" },
-    { "path": "/api/cron/kfc-reconcile", "schedule": "0 3 * * *" }
+    { "path": "/api/cron/kfc-reconcile", "schedule": "0 3 * * *" },
+    { "path": "/api/cron/inbox-email", "schedule": "30 4 * * *" }
   ]
 }
