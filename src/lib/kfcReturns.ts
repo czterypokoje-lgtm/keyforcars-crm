@@ -2,6 +2,7 @@ import 'server-only';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { findArticlesByScan, StockError } from '@/lib/kfcInventory';
 import type { CrmUser } from '@/lib/crmSession';
+import { binLabel } from '@/lib/kfcBinAddress';
 
 /*
  * "Retour ontvangen" for webshop orders (migration 0132).
@@ -82,7 +83,7 @@ export async function returnPanel(orderId: string): Promise<ReturnPanel> {
   const receiptRows: ReturnReceipt[] = (receipts.data ?? []).map((row) => {
     if (row.writeoff_move_id) writtenOff.set(row.order_line_id, (writtenOff.get(row.order_line_id) ?? 0) + row.quantity);
     const location = row.kfc_locations as unknown as { shelf: string; box: string } | null;
-    return { id: row.id, order_line_id: row.order_line_id, quantity: row.quantity, condition: row.condition as ReturnCondition, location: location ? `${location.shelf} / ${location.box}` : null, refund_id: row.refund_id, created_at: row.created_at, note: row.note };
+    return { id: row.id, order_line_id: row.order_line_id, quantity: row.quantity, condition: row.condition as ReturnCondition, location: location ? binLabel(location.shelf, location.box) : null, refund_id: row.refund_id, created_at: row.created_at, note: row.note };
   });
   // Returns booked through kfc_return_line (0113) have a move but no receipt row. Moves
   // booked by kfc_receive_return always carry a "Retour (…)" note, so the rest are those.

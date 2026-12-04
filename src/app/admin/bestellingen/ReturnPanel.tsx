@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { ReturnCondition, ReturnLineStatus, ReturnPanel as Panel } from '@/lib/kfcReturns';
+import { binLabel } from '@/lib/kfcBinAddress';
 
 const MONEY = new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' });
 const WHEN = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
@@ -216,8 +217,8 @@ function ReceiveForm({ line, scan, locations, refunds, onDone, onCancel }: {
             Locatie
             <select className="border-input bg-background h-9 rounded-md border px-2" name="location" defaultValue="" required disabled={busy}>
               <option value="" disabled>Kies een locatie</option>
-              {shelves.map((location) => <option key={location.id} value={location.id}>{location.shelf} / {location.box}</option>)}
-              {quarantine.map((location) => <option key={location.id} value={location.id}>{location.shelf} / {location.box} (niet verkoopbaar)</option>)}
+              {shelves.map((location) => <option key={location.id} value={location.id}>{binLabel(location.shelf, location.box)}</option>)}
+              {quarantine.map((location) => <option key={location.id} value={location.id}>{binLabel(location.shelf, location.box)} (niet verkoopbaar)</option>)}
             </select>
           </label>
         ) : <p className="text-muted-foreground max-w-xs text-xs">Defect gaat naar quarantaine en wordt meteen afgeschreven. Het telt als retour, niet als voorraad.</p>}

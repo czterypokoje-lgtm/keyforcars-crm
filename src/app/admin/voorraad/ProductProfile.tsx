@@ -7,6 +7,7 @@ import type { StockState } from '@/lib/keyforcarsStock';
 import type { ProductProfileData } from '@/lib/productProfiles';
 import { usePreviewLanguage } from '../PreviewLanguage';
 import ProductFacts from './ProductFacts';
+import { binLabel } from '@/lib/kfcBinAddress';
 import styles from './keyforcars.module.css';
 
 const api = '/api/admin/voorraad-local';
@@ -62,7 +63,7 @@ export default function ProductProfile({ profile, articles, demo }: { profile: P
             <ul className={styles.locations}>
               {bins.map((bin) => (
                 <li key={`${bin.article}-${bin.shelf}-${bin.box}`}>
-                  <strong>{bin.shelf} · {bin.box}</strong>
+                  <strong>{binLabel(bin.shelf, bin.box, ' · ')}</strong>
                   <span>{bin.quantity} {t('st.')}</span>
                   {bin.minimum > 0 && bin.quantity <= bin.minimum && <span className={styles.low}>{t('Lage voorraad')}</span>}
                 </li>

@@ -8,6 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { WAREHOUSE } from '@/config/install';
 import { requireWarehouseUser, seesPrices } from '@/lib/crmSession';
 import { moveLabel } from '@/lib/keyforcarsStock';
+import { binLabel } from '@/lib/kfcBinAddress';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
@@ -101,7 +102,7 @@ export default async function StockMovementReport({ searchParams }: {
           <TableCell><time dateTime={row.created_at}>{when.format(new Date(row.created_at))}</time></TableCell>
           <TableCell className="max-w-64 whitespace-normal">{row.name}<span className="text-muted-foreground block text-xs">{row.sku || row.code}</span></TableCell>
           <TableCell><PreviewText>{labelFor(row.reason)}</PreviewText></TableCell>
-          <TableCell>{row.van_name ? 'Servicebus · ' + row.van_name : [row.warehouse, row.shelf, row.box].filter(Boolean).join(' / ') || '—'}</TableCell>
+          <TableCell>{row.van_name ? 'Servicebus · ' + row.van_name : [row.warehouse, binLabel(row.shelf, row.box)].filter(Boolean).join(' / ') || '—'}</TableCell>
           <TableCell className="font-semibold tabular-nums">{row.delta > 0 ? '+' : ''}{number.format(row.delta)}</TableCell>
           <TableCell className="tabular-nums">{row.quantity_after === null ? '—' : number.format(row.quantity_after)}</TableCell>
           <TableCell>{row.order_id ? <Link href={'/admin/bestellingen/' + row.order_id} className="underline"><PreviewText>Bestelling</PreviewText></Link>

@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { Fulfilment, LineState, ShopLine, ShopOrder } from '@/lib/kfcOrders';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binLabel } from '@/lib/kfcBinAddress';
 
 const api = '/api/admin/kfc-orders';
 /** shipOrder's message for KFC_NOT_PICKED (src/lib/kfcOrders.ts is server-only, so the text is repeated here). */
@@ -151,7 +153,7 @@ function Line({ line, pickable, busy, picked, onPick }: { line: ShopLine; pickab
         <div className="font-medium">{line.sku || '—'}</div>
         <div className="text-muted-foreground max-w-20 truncate text-xs md:max-w-96"><PreviewProductName sku={line.sku}>{line.name}</PreviewProductName>{!line.article_code && ' · ' + t('niet gekoppeld aan een artikel')}</div>
       </TableCell>
-      <TableCell className="whitespace-nowrap">{line.shelf ? `${line.shelf} / ${line.box}` : <span className="text-muted-foreground">—</span>}</TableCell>
+      <TableCell className="whitespace-nowrap">{line.shelf ? <>{binLabel(line.shelf, line.box)}{IS_KEYFORCARS && !!line.more_locations && <span className="text-muted-foreground"> +{line.more_locations}</span>}</> : <span className="text-muted-foreground">—</span>}</TableCell>
       <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
       <TableCell className="hidden text-right tabular-nums md:table-cell">{line.reserved}</TableCell>
       <TableCell className="hidden text-xs md:table-cell">
@@ -207,7 +209,7 @@ export function ReturnLine({ line, maximum, locations }: {
         {t('Locatie')}
         <select className="border-input bg-background h-9 rounded-md border px-2" name="location" defaultValue="" required disabled={busy || !available}>
           <option value="" disabled>{t('Kies een retourlocatie')}</option>
-          {locations.map((location) => <option key={location.id} value={location.id}>{location.shelf} / {location.box}</option>)}
+          {locations.map((location) => <option key={location.id} value={location.id}>{binLabel(location.shelf, location.box)}</option>)}
         </select>
       </label>
       <Button size="sm" disabled={busy || !available || !locations.length}>{t('Retour boeken')}</Button>

@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { BRAND, WAREHOUSE } from '@/config/install';
+import { BRAND, IS_KEYFORCARS, WAREHOUSE } from '@/config/install';
 import { requireWarehouseUser, seesPrices } from '@/lib/crmSession';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { ARTICLE_CODE, stockCatalog } from '@/lib/stockCatalog';
@@ -36,6 +36,16 @@ export default async function LabelsPage({ searchParams }: { searchParams: Promi
     ])
     : [{ data: [] as Row[] }, { data: [] as Photo[] }];
   const byCode = new Map(((data ?? []) as Row[]).map((r) => [r.code, r]));
+  // KeyForCars: the article's drawer (0153), also when it holds nothing; the overview only lists locations with stock.
+  const home = new Map<string, string>();
+  if (IS_KEYFORCARS && wanted.length) {
+    const { data: levels } = await db.from('kfc_stock_levels').select('article_code, kfc_locations!inner (warehouse, shelf, box, kind, technician_id)')
+      .in('article_code', wanted).order('quantity', { ascending: false }).limit(5000);
+    for (const level of (levels ?? []) as unknown as { article_code: string; kfc_locations: { warehouse: string; shelf: string; box: string; kind: string; technician_id: string | null } }[]) {
+      const loc = level.kfc_locations;
+      if (loc.warehouse === 'main' && loc.kind === 'shelf' && !loc.technician_id && !home.has(level.article_code)) home.set(level.article_code, `${loc.shelf}/${loc.box}`);
+    }
+  }
   // Our own photo first (taken in the CRM), else the catalogue picture.
   const photos = new Map(((photoRows ?? []) as Photo[]).map((r) => [r.code,
     r.photo_version ? `/api/admin/voorraad-local?foto=${encodeURIComponent(r.code)}&v=${r.photo_version}` : (r.image || null)]));
@@ -46,7 +56,7 @@ export default async function LabelsPage({ searchParams }: { searchParams: Promi
   const articles: LabelArticle[] = wanted.flatMap((code) => {
     const r = byCode.get(code);
     // Location without the warehouse name: shelf / box is what the label sits on.
-    return r ? [{ code: r.code, name: r.name, sku: r.sku, price: r.sale_price_cents, location: (r.locations[0] ?? '').split('/').slice(1).join('/'), photo: photos.get(code) ?? null, number: numbers.get(code) ?? null,
+    return r ? [{ code: r.code, name: r.name, sku: r.sku, price: r.sale_price_cents, location: home.get(code) ?? (r.locations[0] ?? '').split('/').slice(1).join('/'), photo: photos.get(code) ?? null, number: numbers.get(code) ?? null,
       // Models, key blade, chip: the same profile the drawer label in Voorraad prints.
       profile: (r.sku ? profiles[r.sku] : null) ?? null,
       // Shop pages for the QR (labelLink): the catalogue knows them per article code.
