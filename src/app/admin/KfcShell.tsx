@@ -69,6 +69,8 @@ const GROUPS: Group[] = [
           { label: 'Artikellijst', href: '/admin/voorraad/artikelen' },
           { label: 'Analyse en rapporten', href: '/admin/voorraad/analyse' },
           { label: 'Montage', href: '/admin/voorraad/montage' },
+          // Drawer addresses (0153) are how KeyForCars labels its key cabinets; Autosleutel24's warehouse menu stays as it was.
+          ...(IS_KEYFORCARS ? [{ label: 'Adressen toewijzen', href: '/admin/voorraad/adressen' }] : []),
         ],
       },
       { label: 'Picklijst', icon: PackageCheck, href: '/admin/bestellingen/picken' },
@@ -159,6 +161,7 @@ const TITLES: Record<string, string> = {
   leveranciers: 'Leveranciers', rekeningen: 'Debiteuren & crediteuren', relaties: 'Klantaccounts', ekstre: 'Ekstre',
   // Inventory lists and owner reports (migration 0131)
   artikelen: 'Artikellijst', artikel: 'Artikel', analyse: 'Analyse en rapporten', etiketten: 'Etiketten', eigenaar: 'Eigenaarsoverzicht',
+  adressen: 'Adressen toewijzen', adresstickers: 'Adresstickers',
   // Product master data and staff (0134)
   artikelbeheer: 'Artikelbeheer', kwaliteit: 'Datakwaliteit', categorieen: 'Categorieën', bulk: 'Bulk bewerken', import: 'Import en export', medewerkers: 'Medewerkers',
 };

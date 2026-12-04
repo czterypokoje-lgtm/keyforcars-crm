@@ -9,7 +9,8 @@ import { createPortal } from 'react-dom';
 import { Barcode, Camera, ChevronLeft, ChevronRight, ClipboardList, Images, Package, Plus, Printer, Save, ScanLine, X } from 'lucide-react';
 import { EMPTY_STOCK, STOCK_OPERATIONS, moveLabel, stockChange, type StockArticle, type StockBin, type StockMove } from '@/lib/keyforcarsStock';
 import { labelCode } from './StockLabel';
-import { BRAND } from '@/config/install';
+import { BRAND, IS_KEYFORCARS } from '@/config/install';
+import { binLabel } from '@/lib/kfcBinAddress';
 import SalePriceEditor from './SalePriceEditor';
 import ProductFacts from './ProductFacts';
 import { inventoryCategory } from './inventoryCategories';
@@ -234,7 +235,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
   const displayedArticle = byId.get(selected.id) ?? selected;
   const needle = query.trim().toLowerCase();
   const matchingBins = needle && new Set(state.bins
-    .filter(bin => `${bin.shelf} ${bin.box}`.toLowerCase().includes(needle))
+    .filter(bin => `${bin.shelf} ${bin.box} ${binLabel(bin.shelf, bin.box, ' ')}`.toLowerCase().includes(needle))
     .map(bin => bin.article));
   const filtered = articles.filter((article) => {
     const group = categoryByArticle.get(article.id)!;
@@ -325,7 +326,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
   }
 
   function shareMovement({ move, article, file }: NonNullable<typeof lastMovement>) {
-    const text = `${BRAND.name} · ${t(moveLabel(move.operation))}\n${article.name} (${article.sku || article.id})\nAantal: ${Math.abs(move.delta)}${move.shelf ? `\nLocatie: ${move.shelf} / ${move.box}` : ''}${move.note ? `\n${move.note}` : ''}\nReferentie: ${move.id}`;
+    const text = `${BRAND.name} · ${t(moveLabel(move.operation))}\n${article.name} (${article.sku || article.id})\nAantal: ${Math.abs(move.delta)}${move.shelf ? `\nLocatie: ${binLabel(move.shelf, move.box)}` : ''}${move.note ? `\n${move.note}` : ''}\nReferentie: ${move.id}`;
     if (file && navigator.canShare?.({ files: [file] })) {
       void navigator.share({ text, files: [file] }).catch((error) => {
         if (error.name !== 'AbortError') setNotice('Delen mislukt. Gebruik de WhatsApp-tekst en voeg de foto handmatig toe.');
@@ -519,7 +520,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
                     {stockReady && <small className={styles.shelfHint}>{(() => {
                       const locations = state.bins.filter(bin => bin.article === article.id);
                       const first = locations[0];
-                      return first ? `${t('Locatie')}: ${first.shelf} / ${first.box} · ${first.quantity} ${t('st.')}${locations.length > 1 ? ` (+${locations.length - 1})` : ''}` : t('Locatie niet opgegeven');
+                      return first ? `${t('Locatie')}: ${binLabel(first.shelf, first.box)} · ${first.quantity} ${t('st.')}${locations.length > 1 ? ` (+${locations.length - 1})` : ''}` : t('Locatie niet opgegeven');
                     })()}</small>}
                     {stockReady && positions[article.id] && <small className={styles.shelfHint}>{(({ physical, unusable, reserved, available, incoming }) =>
                       `${t('Fysiek')} ${physical} · ${t('Onbruikbaar')} ${unusable} · ${t('Gereserveerd')} ${reserved} · ${t('Beschikbaar')} ${available} · ${t('Onderweg')} ${incoming}`)(positions[article.id])}</small>}
@@ -577,7 +578,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
             <h2>{t("Locaties")}</h2>
             {bins.length ? <ul className={styles.locations}>{bins.map((bin) => (
               <li key={`${bin.shelf}/${bin.box}`}>
-                <button type="button" className={styles.secondary} aria-pressed={currentBin === bin} onClick={() => setLocation(bin)}>{bin.shelf} · {bin.box}</button>
+                <button type="button" className={styles.secondary} aria-pressed={currentBin === bin} onClick={() => setLocation(bin)}>{binLabel(bin.shelf, bin.box, ' · ')}</button>
                 <strong>{bin.quantity} {t("st.")}</strong>
                 {bin.quantity <= bin.minimum && <span className={styles.low}>{t("Lage voorraad")}</span>}
               </li>
@@ -604,8 +605,8 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
                 <input name="invoice" maxLength={400} />
                 <small>{english ? 'Copy the URL of the related invoice.' : 'Kopieer de URL van de bijbehorende factuur.'} <a href="/admin/facturen" target="_blank" rel="noreferrer">{t('Facturen')}</a></small>
               </label>}
-              <label>{t("Rallocatie")}<input name="shelf" placeholder="A-03-02" required={locationRequired} maxLength={24} pattern="[A-Za-z0-9\-]+" defaultValue={currentBin?.shelf} /></label>
-              <label>{t("Bakcode")}<input name="box" placeholder="B000145" required={locationRequired} maxLength={24} pattern="[A-Za-z0-9\-]+" defaultValue={currentBin?.box} /></label>
+              <label>{t("Rallocatie")}<input name="shelf" placeholder={IS_KEYFORCARS ? 'A' : 'A-03-02'} required={locationRequired} maxLength={24} pattern="[A-Za-z0-9\-]+" defaultValue={currentBin?.shelf} /></label>
+              <label>{t("Bakcode")}<input name="box" placeholder={IS_KEYFORCARS ? '07-3' : 'B000145'} required={locationRequired} maxLength={24} pattern="[A-Za-z0-9\-]+" defaultValue={currentBin?.box} /></label>
               {operation === 'count' && <label>{t("Minimumvoorraad")}<input name="minimum" type="number" min="0" max={1_000_000} step="1" required defaultValue={currentBin?.minimum ?? 0} /></label>}
               {operation === 'transfer' && <>
                 <label>{t("Naar locatie")}<input name="destinationShelf" required maxLength={24} pattern="[A-Za-z0-9\-]+" /></label>
@@ -624,7 +625,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
           <div className={styles.panel}>
             <h2>{t("Voorraadhistorie")}</h2>
             {moves.length ? <ul className={styles.locations}>{moves.map((move, index) => (
-              <li key={`${move.time}/${index}`}><span>{t(moveLabel(move.operation))}{move.shelf && ` · ${move.shelf} / ${move.box}`}</span>
+              <li key={`${move.time}/${index}`}><span>{t(moveLabel(move.operation))}{move.shelf && ` · ${binLabel(move.shelf, move.box)}`}</span>
                 <strong>{stockChange(move, english)}</strong>
                 {move.photo && <a href={`${api}?movement=${move.id}${demo ? '&demo=1' : ''}`} target="_blank" rel="noreferrer">{t("Foto")}</a>}
                 <time dateTime={move.time}>{new Date(move.time).toLocaleString('nl-NL')}</time></li>

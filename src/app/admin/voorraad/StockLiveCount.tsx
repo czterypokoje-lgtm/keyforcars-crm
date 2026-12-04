@@ -10,6 +10,8 @@ import {
   type LiveCode, type LiveTally,
 } from '@/lib/stockLiveCount';
 import { uuid } from '@/lib/sha256';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binLabel } from '@/lib/kfcBinAddress';
 import { usePreviewLanguage } from '../PreviewLanguage';
 import styles from './liveCount.module.css';
 
@@ -395,7 +397,7 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
     : camera === 'live' ? 'Scannen: houd één etiket tegelijk in het kader.'
       : camera === 'paused' ? 'Gepauzeerd.' : '';
   const last = tally.last ? label(tally.last.article) : undefined;
-  const binText = `${shelf} / ${box}`;
+  const binText = binLabel(shelf, box);
 
   return (
     <dialog ref={dialog} className={styles.dialog} aria-labelledby="live-count-title" onCancel={(event) => { event.preventDefault(); requestClose(); }}>
@@ -407,11 +409,11 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
       {phase === 'bin' && <form className={styles.binStep} onSubmit={(event) => { event.preventDefault(); begin(); }}>
         <p>{t('Kies eerst de bak die je gaat tellen. Houd daarna de etiketten één voor één voor de camera; elk etiket telt +1.')}</p>
         <label>{t('Rallocatie')}
-          <input value={shelf} list="live-count-shelves" placeholder="A-01" autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false}
+          <input value={shelf} list="live-count-shelves" placeholder={IS_KEYFORCARS ? 'A' : 'A-01'} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false}
             pattern="[A-Z0-9\-]{1,24}" required onChange={(event) => setShelf(cleanBinCode(event.target.value))} />
         </label>
         <label>{t('Bakcode')}
-          <input value={box} list="live-count-boxes" placeholder="B01" autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false}
+          <input value={box} list="live-count-boxes" placeholder={IS_KEYFORCARS ? '07-3' : 'B01'} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false}
             pattern="[A-Z0-9\-]{1,24}" required enterKeyHint="go" onChange={(event) => setBox(cleanBinCode(event.target.value))} />
         </label>
         <datalist id="live-count-shelves">{shelves.map((value) => <option key={value} value={value} />)}</datalist>

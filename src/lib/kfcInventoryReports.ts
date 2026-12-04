@@ -1,6 +1,7 @@
 import 'server-only';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { fetchAll } from '@/lib/kfcOrders';
+import { binLabel, overviewLocation } from '@/lib/kfcBinAddress';
 import {
   REPORTS, amsterdamToday, isoDate, labelOf, CHANNELS,
   type ReportColumn, type ReportData, type ReportId, type ReportRow, type ReportSummary,
@@ -101,7 +102,7 @@ async function vanNames(): Promise<Map<string, string>> {
 function locationLabel(warehouse: string | null, shelf: string | null, box: string | null, kind: string | null, van?: string) {
   if (van) return `Bus · ${van}`;
   if (!warehouse || warehouse === '(geen locatie)') return '(geen locatie)';
-  const place = [warehouse, shelf, box].filter(Boolean).join(' / ');
+  const place = [warehouse, binLabel(shelf, box)].filter(Boolean).join(' / ');
   return kind === 'quarantine' ? `${place} (quarantaine)` : place;
 }
 
@@ -650,6 +651,7 @@ export async function listArticles(query: ArticleQuery, office: boolean, options
       ...Object.fromEntries(ARTICLE_COLUMNS.map((c) => [c.key, (r as unknown as Record<string, ReportRow[string]>)[c.key] ?? null])),
       image: r.photo_version ? `/api/admin/voorraad-local?foto=${encodeURIComponent(r.code)}&v=${r.photo_version}` : null,
     };
+    if (Array.isArray(row.locations)) row.locations = row.locations.map(overviewLocation);
     if (!office) for (const key of money) delete row[key];
     return row;
   });

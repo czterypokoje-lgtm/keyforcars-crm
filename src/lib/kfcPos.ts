@@ -4,6 +4,7 @@ import { seesPrices, type CrmRole, type CrmUser } from '@/lib/crmSession';
 import { SITE_CONFIG } from '@/config/site.config';
 import { BRAND, IS_KEYFORCARS } from '@/config/install';
 import { findArticlesByScan, StockError } from '@/lib/kfcInventory';
+import { binLabel } from '@/lib/kfcBinAddress';
 
 /**
  * Kassa (point of sale): the shop counter.
@@ -479,7 +480,7 @@ export async function returnLocations(): Promise<{ id: string; label: string; qu
     .is('technician_id', null).order('kind').order('warehouse').order('shelf').order('box').limit(1000);
   if (error) throw posError(error);
   return data.map((l) => ({
-    id: l.id as string, label: `${l.warehouse} / ${l.shelf} / ${l.box}`, quarantine: l.kind === 'quarantine',
+    id: l.id as string, label: `${l.warehouse} / ${binLabel(l.shelf, l.box)}`, quarantine: l.kind === 'quarantine',
   }));
 }
 

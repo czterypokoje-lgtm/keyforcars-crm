@@ -3,6 +3,7 @@ import type { StockArticle, StockBin } from '@/lib/keyforcarsStock';
 import type { ProductProfileData } from '@/lib/productProfiles';
 import { labelLink, modelRows } from './ShelfLabelRows';
 import { LabelBarcode } from './StockLabel';
+import { binLabel } from '@/lib/kfcBinAddress';
 import styles from './keyforcars.module.css';
 import { usePreviewLanguage } from '../PreviewLanguage';
 
@@ -46,7 +47,7 @@ export default function ShelfLabel({ article, bin, code, number, profile, size }
   const via = profile?.via?.length ? `via ${profile.via.slice(0, 3).join(', ')}${profile.via.length > 3 ? ' …' : ''}` : '';
   const models = profile ? modelRows(profile.fits, LABEL_SIZES[size].rows - (via ? 1 : 0)) : { lines: [], more: 0 };
   const image = profile?.image || article.image;
-  const location = [bin?.shelf, bin?.box].filter(Boolean).join(' · ');
+  const location = binLabel(bin?.shelf, bin?.box, ' · ');
 
   // Every part is a direct child so each size can place it on its own grid.
   return (
