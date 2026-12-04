@@ -80,6 +80,68 @@ De mailbox blijft bij Google Workspace; info@ verandert niet.
 
 Uitzetten = het Gmail-filter verwijderen.
 
+### 3b. E-mail zonder verlies (migratie 0152)
+
+Vanaf het moment dat **Resend** een mail heeft, gaat die niet meer stil verloren:
+
+| Wat | Hoe |
+|---|---|
+| Webhook antwoordt pas 200 als de mail **vastligt**, en dan meteen | Eerst een rij in `inbox_email_events`, dan "ok"; ophalen en opslaan gebeurt direct ná het antwoord. Lukt het vastleggen niet → 500 → Resend probeert ±27 uur opnieuw. |
+| Ophalen/opslaan mislukt (Resend 429, timeout, storing) | Opnieuw na 2, 4, 8 … minuten (max. 6 uur ertussen; bij 429 zo lang als Resend vraagt), **25 dagen lang** — zo lang Resend de mail bewaart. Na 4 pogingen een waarschuwing, pas daarna `dead` + melding. |
+| Webhook kwam nooit aan (endpoint uit, deploy, verkeerd secret) | `/api/cron/inbox-email` vraagt Resend elke 10 minuten welke mails er binnenkwamen en haalt op wat ontbreekt. Kwam een mail ouder dan 15 min alleen zo binnen, dan meldt Telegram dat de webhook niet levert (max. 1× per 6 uur). |
+| De controle zelf draait niet (vault-secrets ontbreken, pg_cron stil) | Elke run laat een hartslag achter (`inbox_email_monitor`). De dagelijkse Vercel-run meldt het als de 10-minutenrun al 30 min niets van zich liet horen. |
+| Automatische mails (noreply, nieuwsbrief, bounce, afwezig) | Worden **opgeslagen**, zonder melding, ongelezen-teller of AI-concept, en heropenen geen afgesloten gesprek. Een bekende klant of lead telt nooit als "automatisch" alleen door List-Unsubscribe-achtige headers. |
+| Mail "van" ons eigen adres (`MAIL_FROM` of `INBOX_FROM`) | Met een `Reply-To` van een klant (contactformulier, Woo-melding): die klant is de afzender. Zonder: stil opgeslagen. |
+| Volledige mail | `inbox_email_content`: tekst, HTML, headers, SPF/DKIM/DMARC, alle adressen. Origineel (`.eml`) en elke bijlage (met sha256) in de private bucket `inbox-mail`. |
+| Twee CRM's op één Resend-account | Alleen mail voor de eigen domeinen (`INBOX_RECEIVE_DOMAINS`, anders het domein van `INBOX_EMAIL`). Is geen van beide gezet, dan wordt mail bewaard maar **niet** verwerkt, met een melding. |
+| Telegram-meldingen | Gelden pas als verstuurd als minstens één chat ze kreeg; anders volgende run opnieuw. Elke melding zegt of de mail al in Gesprekken staat en wat te doen. |
+| Melding "nieuwe mail" | **Hoogstens één keer** per mail. Valt Telegram op dat moment uit, dan komt die ene melding niet; de mail staat wel in Gesprekken en telt als ongelezen. (Storings- en controlemeldingen worden wél herhaald tot ze aankomen.) |
+
+> **Wat dit NIET dekt.** Alles vóór Resend: de doorstuurregel bij de mailhost (ixlhosting voor
+> KeyForCars, Google voor Autosleutel24), hun spamfilter, een volle mailbox, en de MX van het
+> `in.`-subdomein. Gaat daar iets mis, dan komt er niets bij Resend aan en lijkt het een rustige
+> dag. Daarvoor komen (fase 1.5) een stilte-alarm, een canary-testmail en een IMAP-controle tegen
+> de mailbox. Tot dan: de mailbox `info@` blijft de bron; kijk er bij twijfel in.
+> Supabase-databaseback-ups bevatten de Storage-bucket niet; de mailbox is de tweede kopie.
+
+Aanzetten (per Supabase-project / Vercel-project):
+
+1. Migratie `0152_inbox_email_intake.sql` draaien (SQL editor of `npx supabase db push`) —
+   **vóór** de deploy van de code. Andersom antwoordt de webhook 500 (veilig: Resend probeert
+   ±27 uur opnieuw, daarna haalt de controle het nog tot 30 dagen op), maar onnodig.
+2. Vercel-variabelen: `CRON_SECRET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`,
+   **`INBOX_EMAIL`** (bv. `crm@in.keyforcars.nl`; verplicht sinds 0152), `INBOX_FROM` en/of
+   `MAIL_FROM`. Optioneel `INBOX_RECEIVE_DOMAINS=in.keyforcars.nl,keyforcars.nl`. Redeploy.
+3. Supabase → Vault → twee secrets (zonder deze draait alleen de dagelijkse Vercel-run, en die
+   meldt dat):
+   ```sql
+   select vault.create_secret('https://<crm-domein>/api/cron/inbox-email', 'inbox_email_cron_url');
+   select vault.create_secret('<CRON_SECRET>', 'inbox_email_cron_key');
+   ```
+4. **Eenmalig** de laatste 30 dagen nalopen. Haalt op wat de oude webhook liet vallen; mail die al
+   in Gesprekken stond krijgt alleen bijlagen/volledige tekst erbij. Mail ouder dan een dag wordt
+   opgeslagen en ongelezen gemarkeerd, zonder Telegram of AI-concept.
+   ```bash
+   curl -s -H "Authorization: Bearer <CRON_SECRET>" "https://<crm-domein>/api/cron/inbox-email?hours=720"
+   ```
+   Staat er `"truncated":true` in het antwoord, dan waren het meer dan 5.000 mails: draai het nog eens.
+
+**KeyForCars (ixlhosting):** de doorsturing staat in het ixlhosting-mailpaneel bij `info@`
+(*Doorsturen / Forwarder*, met **kopie bewaren**) naar `crm@in.keyforcars.nl`. DNS staat bij
+mijn.host: alleen een MX-record met naam `in` naar Resend; de kern-MX blijft bij ixlhosting.
+
+Controle: dezelfde curl als stap 4 zonder `?hours=` geeft
+`{"reconcile":{…},"processed":{…},"health":{"pending":0,"processing":0,"failed":0,"dead":0,"webhookMissing":0,"alerts":[],"lastReceivedAt":"…"}}`.
+
+| Melding / toestand | Betekenis | Wie, wat |
+|---|---|---|
+| ⚠️ "wordt nog opnieuw geprobeerd" | 4 pogingen mislukt; systeem blijft proberen | Niets, tenzij "NIET in Gesprekken" en dringend: beantwoord vanuit info@ |
+| 🚨 "staat NIET in Gesprekken" | 25 dagen geprobeerd, opgegeven | Kijk in info@; na oplossen: `select inbox_email_requeue('<Resend-id uit de melding>')` |
+| 🚨 "bijlagen/origineel niet bewaard" | Mail is zichtbaar, kopie ontbreekt | Bijlage in info@ opzoeken; requeue zoals hierboven |
+| 🔌 "kwamen NIET via de webhook" | Resend-webhook staat uit of secret klopt niet | Resend → Webhooks: endpoint aanzetten; `RESEND_WEBHOOK_SECRET` controleren |
+| ⏱ "10-minutencontrole draait niet" | Vault-secrets of pg_cron | Stap 3 hierboven; `CRON_SECRET` gelijk aan `inbox_email_cron_key` |
+| ⚙️ "niet verwerkt: zet INBOX_EMAIL" | Domein onbekend | Stap 2; mail blijft bewaard en wordt daarna alsnog verwerkt |
+
 ### 4. WhatsApp (Meta Cloud API)
 
 Twee routes voor het nummer:

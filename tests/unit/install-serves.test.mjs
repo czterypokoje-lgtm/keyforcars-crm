@@ -47,6 +47,7 @@ const TABLE = [
   ['/api/cron/kfc-reconcile', true],
   ['/api/agent/workshop', true],
   ['/api/webhooks/resend', true],
+  ['/api/cron/inbox-email', true],
   ['/vendor/zxing_reader.wasm', true],
 
   // Technician network, already hidden before

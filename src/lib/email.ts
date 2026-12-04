@@ -1,5 +1,6 @@
 import { providerRequestsEnabled } from '@/lib/providerRequests';
 import { SITE_CONFIG } from '@/config/site.config';
+import { IS_KEYFORCARS } from '@/config/install';
 
 /**
  * Transactional e-mail.
@@ -55,6 +56,16 @@ export async function sendMail(mail: Mail): Promise<boolean> {
   return Boolean(await deliverMail(mail));
 }
 
+/**
+ * Where an answer goes when the caller names no Reply-To. Autosleutel24 keeps
+ * info@ (orders are sent from bestellingen@ but answered at info@); any other
+ * install answers at the address it sent from, never at Autosleutel24's.
+ */
+export function defaultReplyTo(from: string, otherInstall: boolean): string {
+  if (!otherInstall) return SITE_CONFIG.email;
+  return (from.match(/<([^<>]+)>\s*$/)?.[1] ?? from).trim();
+}
+
 /** Same as sendMail, but hands back the provider's id so the inbox can track the message. */
 export async function deliverMail({ to, subject, text, replyTo, headers, from: fromOverride, attachments }: Mail): Promise<{ id: string } | null> {
   if (!providerRequestsEnabled()) return null;
@@ -66,7 +77,13 @@ export async function deliverMail({ to, subject, text, replyTo, headers, from: f
     return null;
   }
 
-  const from = fromOverride ?? process.env.MAIL_FROM ?? `${SITE_CONFIG.name} <${SITE_CONFIG.email}>`;
+  /* SITE_CONFIG is Autosleutel24's. Another install must name its own sender, or its mail would go out (and be answered) as ours. */
+  const configuredFrom = fromOverride ?? process.env.MAIL_FROM;
+  if (!configuredFrom && IS_KEYFORCARS) {
+    console.error(`[email] MAIL_FROM is not configured — "${subject}" to ${to} was not sent`);
+    return null;
+  }
+  const from = configuredFrom ?? `${SITE_CONFIG.name} <${SITE_CONFIG.email}>`;
 
   try {
     const res = await fetch(RESEND_ENDPOINT, {
@@ -81,7 +98,7 @@ export async function deliverMail({ to, subject, text, replyTo, headers, from: f
         subject,
         text,
         html: asHtml(text),
-        reply_to: replyTo ?? SITE_CONFIG.email,
+        reply_to: replyTo ?? defaultReplyTo(from, IS_KEYFORCARS),
         ...(headers && Object.keys(headers).length ? { headers } : {}),
         ...(attachments?.length ? { attachments } : {}),
       }),
