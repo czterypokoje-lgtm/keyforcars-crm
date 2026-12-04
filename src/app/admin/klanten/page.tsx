@@ -31,7 +31,8 @@ const initials = (name: string | null) =>
  */
 export default async function KlantenPage({ searchParams }: { searchParams: Promise<{ q?: string; view?: string }> }) {
   return <>
-    <div className="mb-3 flex justify-end">
+    <div className="mb-3 flex justify-end gap-4">
+      {IS_KEYFORCARS && <Link href="/admin/klanten/webshop" className="text-sm underline underline-offset-4"><PreviewText>Webshopklanten</PreviewText></Link>}
       <Link href="/admin/klanten/relaties" className="text-sm underline underline-offset-4"><PreviewText>Klantaccounts en contactpersonen</PreviewText></Link>
     </div>
     <CustomerList searchParams={searchParams} />

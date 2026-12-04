@@ -32,6 +32,11 @@ export interface WorkshopAppointment {
   notes: string | null; created_at: string;
 }
 export interface WorkshopSettings { calendars: WorkshopCalendar[]; services: WorkshopService[]; hours: WorkshopHours[]; closures: WorkshopClosure[] }
+/** An entry imported from another calendar (migration 0147). Shown in the agenda, read-only; it never takes a seat. */
+export interface WorkshopExternalEvent {
+  id: string; source: string; starts_at: string; ends_at: string; all_day: boolean;
+  title: string; description: string | null; location: string | null;
+}
 
 export class WorkshopUnavailable extends Error {}
 
@@ -140,6 +145,27 @@ export async function listAppointments(fromIso: string, toIso: string, calendarI
   if (error) fail(error, 'appointments');
   return data as WorkshopAppointment[];
 }
+
+/**
+ * Entries imported from another calendar that touch [from, to). A database that
+ * has not had migration 0147 yet gives an empty list, so the agenda keeps
+ * working whichever lands first, the code or the table.
+ */
+export async function listExternalEvents(fromIso: string, toIso: string): Promise<WorkshopExternalEvent[]> {
+  const { data, error } = await db().from('kfc_workshop_external_event')
+    .select('id, source, starts_at, ends_at, all_day, title, description, location')
+    .lt('starts_at', toIso).gt('ends_at', fromIso).order('starts_at').limit(2000);
+  if (error) {
+    // 42P01: undefined table (Postgres). PGRST205: table not in the PostgREST schema cache.
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    fail(error, 'external events');
+  }
+  return data as WorkshopExternalEvent[];
+}
+
+/** Phone numbers written into a free-text calendar title, for roles that may not see contact details. */
+const PHONE_IN_TEXT = /(?<![\d-])(?:\+|00)?\d(?:[\s.-]?\d){8,13}(?![\d-])/g;
+export const maskPhones = (text: string): string => text.replace(PHONE_IN_TEXT, '•••');
 
 export type DayStatus = 'open' | 'closed' | 'past' | 'unknown_service';
 export interface FreeSlot { calendar_id: string; starts_at: string; ends_at: string }

@@ -236,3 +236,33 @@ export function decide(row: KnowledgeRow, input: Decision, now: Date = new Date(
     updated_at: now.toISOString(),
   };
 }
+
+/* ── KeyForCars: rows the office keeps in the CRM ────────────────────── */
+
+/**
+ * KeyForCars rows carry this key prefix. The table may also hold the
+ * Autosleutel24 seed (0087) in a database built from the shared migrations;
+ * the KeyForCars screen and its agent read nothing outside the prefix.
+ */
+export const KFC_KEY_PREFIX = 'kfc.';
+export const kfcKey = (topic: string, question: string): string => `${KFC_KEY_PREFIX}${slugKey(topic, question)}`;
+
+export type EntryInput = { topic: Topic; question: string; answer: string | null; rule: string | null; status: Status };
+
+/** One row as the office form sends it. Names the fields that are wrong instead of guessing. */
+export function cleanEntry(body: Record<string, unknown>): { ok: true; value: EntryInput } | { ok: false; fields: string[] } {
+  const fields: string[] = [];
+  const topic = isTopic(body?.topic) ? body.topic : null;
+  if (!topic) fields.push('topic');
+  const question = isText(body?.question) ? body.question.replace(/\s+/g, ' ').trim() : '';
+  if (question.length < 3 || question.length > 300) fields.push('question');
+  const answer = clean(body?.answer, 2000);
+  const rule = clean(body?.rule, 2000);
+  if (answer === 'bad') fields.push('answer');
+  if (rule === 'bad') fields.push('rule');
+  const status = (['confirmed', 'proposed', 'unknown', 'retired'] as const).find((s) => s === body?.status) ?? 'proposed';
+  // A confirmed row with nothing to say would be a fact that says nothing (same rule as the table).
+  if (status === 'confirmed' && !answer && !rule && !fields.includes('answer')) fields.push('answer');
+  if (fields.length || !topic || answer === 'bad' || rule === 'bad') return { ok: false, fields };
+  return { ok: true, value: { topic, question, answer, rule, status } };
+}

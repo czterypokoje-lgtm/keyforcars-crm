@@ -7,19 +7,30 @@ import { Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type { PurchaseOrder } from '@/lib/kfcInventory';
+import Link from 'next/link';
+import { SupplierDialog } from '@/app/admin/leveranciers/shared';
+import { euroToCents } from '@/lib/money';
 
 const api = '/api/admin/inkoop';
 const MONEY = new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' });
 const STATUS: Record<PurchaseOrder['status'], [string, 'default' | 'secondary' | 'outline' | 'destructive']> = {
   draft: ['Concept', 'outline'], ordered: ['Besteld', 'default'], received: ['Ontvangen', 'secondary'], cancelled: ['Geannuleerd', 'destructive'],
+  closed: ['Afgesloten', 'secondary'],
 };
+/** Phone: 16 px text (no iOS zoom) and 44 px touch targets; compact again from sm up. */
+const TOUCH = 'h-11 text-base sm:h-9 sm:text-sm';
 type CatalogItem = { tracking?: string; cost?: string; id: string; name: string; sku: string };
 type DraftLine = { article: string; label: string; quantity: string; cost: string };
+type SupplierOption = { id: string; name: string; terms_days: number; lead_time_days: number | null; active: boolean; city: string | null };
+type SupplierPrice = { price_cents: number | null; supplier_sku: string | null; min_qty: number };
+const centsToInput = (cents: number) => String(cents / 100).replace('.', ',');
 
 async function post(body: unknown): Promise<string | null> {
   const response = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
@@ -27,7 +38,7 @@ async function post(body: unknown): Promise<string | null> {
   return (await response?.json().catch(() => null))?.error ?? 'Opslaan mislukt.';
 }
 
-export default function Inkoop({ orders, canEdit }: { orders: PurchaseOrder[]; canEdit: boolean }) {
+export default function Inkoop({ orders, canEdit, initialSupplier = '' }: { orders: PurchaseOrder[]; canEdit: boolean; initialSupplier?: string }) {
   const router = useRouter();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -42,12 +53,13 @@ export default function Inkoop({ orders, canEdit }: { orders: PurchaseOrder[]; c
   }
 
   const open = orders.filter((o) => o.status === 'draft' || o.status === 'ordered');
-  const closed = orders.filter((o) => o.status === 'received' || o.status === 'cancelled');
+  // Finished: received in full, cancelled as a draft, or closed short (0139).
+  const closed = orders.filter((o) => o.status === 'received' || o.status === 'cancelled' || o.status === 'closed');
 
   return (
     <div className="flex flex-col gap-6">
-      {error && <p className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
-      {canEdit && <NewOrder onSaved={() => router.refresh()} />}
+      {error && <p role="alert" className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
+      {canEdit && <NewOrder initialSupplier={initialSupplier} onSaved={() => router.refresh()} />}
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">Open <span className="text-muted-foreground font-normal">· {open.length}</span></h2>
         {open.length === 0
@@ -96,6 +108,7 @@ function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office
         <Button size="sm" variant="outline" disabled={busy === `${order.id}/ref` || ref === (order.invoice_ref ?? '')}>{t('Opslaan')}</Button>
       </form>
       <a href={'/admin/uitgaven/nieuw?inkoop='+order.id} className="underline">{t('Niet-voorraadkosten registreren')}</a>
+      {order.supplier_id && order.status !== 'draft' && order.status !== 'cancelled' && <Link href={`/admin/inkoop/facturen?leverancier=${order.supplier_id}&po=${order.id}`} className="underline underline-offset-4">{t('Inkoopfactuur boeken')}</Link>}
       {order.document_type && <a className="underline underline-offset-4" href={`${api}?document=${order.id}`} target="_blank" rel="noreferrer">{t('Factuur bekijken')}</a>}
       <label className={`cursor-pointer underline underline-offset-4 ${busy === `${order.id}/doc` ? 'pointer-events-none opacity-50' : ''}`}>
         {order.document_type ? t('Vervangen') : t('Factuur of bon toevoegen')}
@@ -103,6 +116,110 @@ function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office
       </label>
       {problem && <span className="text-destructive">{problem}</span>}
     </div>
+  );
+}
+
+/** Cancelling a draft used to fire on the first tap; now it asks first. */
+function CancelDraft({ order, busy, run }: { order: PurchaseOrder; busy: boolean; run: (key: string, body: unknown) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline" disabled={busy}><PreviewText>{"Annuleer"}</PreviewText></Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle><PreviewText>{"Concept annuleren?"}</PreviewText></DialogTitle>
+          <DialogDescription>{order.supplier} · {order.lines.length} {order.lines.length === 1 ? 'regel' : 'regels'}. <PreviewText>{"Het concept wordt geannuleerd en kan daarna niet meer besteld of ontvangen worden."}</PreviewText></DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" className={TOUCH} onClick={() => setOpen(false)}><PreviewText>{"Terug"}</PreviewText></Button>
+          {/* A failure shows in the page's role="alert" line, so the dialog closes either way. */}
+          <Button type="button" variant="destructive" className={TOUCH} disabled={busy}
+            onClick={async () => { await run(order.id, { action: 'status', id: order.id, status: 'cancelled' }); setOpen(false); }}>
+            <PreviewText>{"Ja, annuleer concept"}</PreviewText>
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Close an ordered order short (0139): the supplier will not send the rest.
+ * Shows per line what was ordered, received and what will not come, and asks why.
+ */
+function CloseShort({ order }: { order: PurchaseOrder }) {
+  const { t } = usePreviewLanguage();
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState('');
+  const rest = order.lines.reduce((sum, line) => sum + Math.max(line.quantity - line.received, 0), 0);
+  const received = order.lines.reduce((sum, line) => sum + line.received, 0);
+  // Posts directly (not via run) so a refusal shows inside the dialog, next to the reason.
+
+  async function confirm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reason.trim()) { setProblem(t('Geef een reden voor het afsluiten.')); return; }
+    setSaving(true); setProblem('');
+    const error = await post({ action: 'close', id: order.id, reason: reason.trim() });
+    setSaving(false);
+    if (error) { setProblem(error); return; }
+    setOpen(false); setReason('');
+    router.refresh();
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) setProblem(''); }}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline" className={TOUCH} disabled={saving}><PreviewText>{"Sluit order af (rest komt niet)"}</PreviewText></Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle><PreviewText>{"Order afsluiten"}</PreviewText> · {order.supplier}</DialogTitle>
+          <DialogDescription>
+            {received > 0
+              ? <PreviewText>{"Wat ontvangen is blijft op voorraad. De rest telt niet meer als onderweg en er kan niets meer op deze order ontvangen worden."}</PreviewText>
+              : <PreviewText>{"Er is nog niets ontvangen. De hele order telt niet meer als onderweg en er kan niets meer op ontvangen worden."}</PreviewText>}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={confirm} className="grid gap-4">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead><PreviewText>{"Artikel"}</PreviewText></TableHead>
+                <TableHead className="text-right"><PreviewText>{"Besteld"}</PreviewText></TableHead>
+                <TableHead className="text-right"><PreviewText>{"Ontvangen"}</PreviewText></TableHead>
+                <TableHead className="text-right"><PreviewText>{"Komt niet"}</PreviewText></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {order.lines.map((line) => (
+                <TableRow key={line.id}>
+                  <TableCell className="max-w-40 truncate"><PreviewProductName sku={line.sku}>{line.name}</PreviewProductName></TableCell>
+                  <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
+                  <TableCell className="text-right tabular-nums">{line.received}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{Math.max(line.quantity - line.received, 0)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="text-sm"><PreviewText>{"Totaal dat niet komt"}</PreviewText>: <span className="font-medium tabular-nums">{rest}</span></p>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`close-reason-${order.id}`}><PreviewText>{"Reden (verplicht)"}</PreviewText></Label>
+            <Textarea id={`close-reason-${order.id}`} required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)}
+              className="min-h-20 text-base sm:text-sm" placeholder={t('Bijv. leverancier heeft de rest geannuleerd, niet meer leverbaar')} aria-invalid={!!problem || undefined} />
+          </div>
+          {problem && <p role="alert" className="text-destructive text-sm"><PreviewText>{problem}</PreviewText></p>}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" className={TOUCH} onClick={() => setOpen(false)}><PreviewText>{"Terug"}</PreviewText></Button>
+            <Button type="submit" className={TOUCH} disabled={saving || !reason.trim()}><PreviewText>{"Order afsluiten"}</PreviewText></Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -120,16 +237,26 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
   return (
     <Card id={'purchase-'+order.id}>
       <CardHeader className="flex flex-row flex-wrap items-center gap-3">
-        <CardTitle className="text-base">{order.supplier}</CardTitle>
+        <CardTitle className="text-base">{office && order.supplier_id ? <Link className="underline-offset-4 hover:underline" href={`/admin/leveranciers/${order.supplier_id}`}>{order.supplier}</Link> : order.supplier}</CardTitle>
         <Badge variant={variant}>{t(label)}</Badge>
         <CardDescription>
-          {order.status === 'ordered' && order.expected_on ? `${english ? "expected" : "verwacht"} ${day.format(new Date(order.expected_on))}` : `${english ? "created" : "aangemaakt"} ${day.format(new Date(order.created_at))}`}
+          {order.status === 'closed' && order.closed_at
+            ? `${english ? "closed" : "afgesloten"} ${day.format(new Date(order.closed_at))}`
+            : order.status === 'ordered' && order.expected_on ? `${english ? "expected" : "verwacht"} ${day.format(new Date(order.expected_on))}` : `${english ? "created" : "aangemaakt"} ${day.format(new Date(order.created_at))}`}
           {order.note && ` · ${order.note}`}
         </CardDescription>
+        {order.status === 'closed' && order.close_reason && (
+          <p className="text-muted-foreground w-full text-sm"><PreviewText>{"Reden afsluiten"}</PreviewText>: {order.close_reason}</p>
+        )}
         {canEdit && order.status === 'draft' && (
           <div className="ml-auto flex gap-2">
             <Button size="sm" disabled={busy === order.id} onClick={() => run(order.id, { action: 'status', id: order.id, status: 'ordered' })}><PreviewText>{"Markeer als besteld"}</PreviewText></Button>
-            <Button size="sm" variant="outline" disabled={busy === order.id} onClick={() => run(order.id, { action: 'status', id: order.id, status: 'cancelled' })}><PreviewText>{"Annuleer"}</PreviewText></Button>
+            <CancelDraft order={order} busy={busy === order.id} run={run} />
+          </div>
+        )}
+        {canEdit && order.status === 'ordered' && (
+          <div className="ml-auto flex gap-2">
+            <CloseShort order={order} />
           </div>
         )}
         <InvoiceBox order={order} office={office} busy={busy} run={run} />
@@ -155,7 +282,11 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
                   <TableCell>{line.sku}</TableCell>
                   <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
                   <TableCell className="text-right tabular-nums">{line.received}</TableCell>
-                  <TableCell className="text-right tabular-nums">{openQty}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {order.status === 'closed' && openQty > 0
+                      ? <span className="text-muted-foreground" title={t('Komt niet meer: order afgesloten')}>0 <span className="text-xs">({openQty} {t('komt niet')})</span></span>
+                      : openQty}
+                  </TableCell>
                   {showCost && <TableCell className="text-right tabular-nums">{line.unit_cost_cents === null ? '—' : MONEY.format(line.unit_cost_cents / 100)}</TableCell>}
                   {order.status === 'ordered' && (
                     <TableCell>
@@ -203,10 +334,22 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
   );
 }
 
-function NewOrder({ onSaved }: { onSaved: () => void }) {
+/** Active suppliers for the picker; reloaded after a new supplier is made from the form. */
+function useSuppliers() {
+  const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
+  const [failed, setFailed] = useState(false);
+  const load = () => fetch('/api/admin/leveranciers').then((r) => (r.ok ? r.json() : Promise.reject())).then((body: { suppliers: SupplierOption[] }) => { setSuppliers(body.suppliers); setFailed(false); }).catch(() => setFailed(true));
+  useEffect(() => { void load(); }, []);
+  return { suppliers, failed, reload: load };
+}
+
+function NewOrder({ onSaved, initialSupplier }: { onSaved: () => void; initialSupplier: string }) {
   const { t } = usePreviewLanguage();
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
-  const [supplier, setSupplier] = useState('');
+  // The supplier is an account (0130), not free text: picked from the list, or made on the spot.
+  const { suppliers, failed: suppliersFailed, reload: reloadSuppliers } = useSuppliers();
+  const [supplierId, setSupplierId] = useState(initialSupplier);
+  const [prices, setPrices] = useState<{ supplier: string; map: Record<string, SupplierPrice> }>({ supplier: '', map: {} });
   const [expected, setExpected] = useState('');
   const [note, setNote] = useState('');
   const [invoiceRef, setInvoiceRef] = useState('');
@@ -227,10 +370,25 @@ function NewOrder({ onSaved }: { onSaved: () => void }) {
   }, [catalog, search]);
 
   const matches = scanMatches.length ? scanMatches : suggestions;
+  // Picking a supplier loads its agreed prices; lines without a typed price take them.
+  useEffect(() => {
+    if (!supplierId) return;
+    let current = true;
+    fetch('/api/admin/leveranciers?prices=' + supplierId).then((r) => (r.ok ? r.json() : { prices: {} })).then((body: { prices: Record<string, SupplierPrice> }) => {
+      if (!current) return;
+      setPrices({ supplier: supplierId, map: body.prices });
+      setLines((current) => current.map((line) => line.cost === '' && body.prices[line.article]?.price_cents != null ? { ...line, cost: centsToInput(body.prices[line.article].price_cents!) } : line));
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [supplierId]);
   const add = (item: CatalogItem) => {
     setScanMatches([]);
     scanRequest.current++;
-    setLines(current => current.some(line => line.article === item.id) ? current : [...current, { article: item.id, label: `${item.id} · ${item.name}`, quantity: item.tracking === 'serial' ? '1' : '10', cost: item.cost ?? '' }]);
+    const agreed = prices.supplier === supplierId ? prices.map[item.id] : undefined;
+    const quantity = item.tracking === 'serial' ? 1 : Math.max(10, agreed?.min_qty ?? 1);
+    const label = `${item.id} · ${item.name}${agreed?.supplier_sku ? ` · ${t('lev.')} ${agreed.supplier_sku}` : ''}`;
+    const cost = agreed?.price_cents != null ? centsToInput(agreed.price_cents) : item.cost ?? '';
+    setLines(current => current.some(line => line.article === item.id) ? current : [...current, { article: item.id, label, quantity: String(quantity), cost }]);
     setSearch('');
     document.getElementById('po-search')?.focus();
   };
@@ -260,13 +418,16 @@ function NewOrder({ onSaved }: { onSaved: () => void }) {
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError('');
+    // An unreadable price used to travel as "no price" and be saved without a word (src/lib/money.ts).
+    const costs = lines.map((line) => euroToCents(line.cost));
+    if (costs.some((cost) => Number.isNaN(cost))) { setBusy(false); setError('Controleer de inkoopprijs: typ bijvoorbeeld 12,50.'); return; }
     const problem = await post({
-      action: 'create', supplier, expected_on: expected || null, note, invoice_ref: invoiceRef,
-      lines: lines.map((line) => ({ article: line.article, quantity: Number(line.quantity), unit_cost_cents: line.cost === '' ? null : Math.round(Number(line.cost.replace(',', '.')) * 100) })),
+      action: 'create', supplier_id: supplierId, supplier: suppliers.find((s) => s.id === supplierId)?.name ?? '', expected_on: expected || null, note, invoice_ref: invoiceRef,
+      lines: lines.map((line, index) => ({ article: line.article, quantity: Number(line.quantity), unit_cost_cents: costs[index] })),
     });
     setBusy(false);
     if (problem) { setError(problem); return; }
-    setSupplier(''); setExpected(''); setNote(''); setInvoiceRef(''); setLines([]);
+    setSupplierId(''); setExpected(''); setNote(''); setInvoiceRef(''); setLines([]);
     onSaved();
   }
 
@@ -279,7 +440,18 @@ function NewOrder({ onSaved }: { onSaved: () => void }) {
       <CardContent>
         <form onSubmit={save} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-            <div className="grid gap-1.5"><Label htmlFor="po-supplier"><PreviewText>{"Leverancier"}</PreviewText></Label><Input id="po-supplier" required value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder={t("bijv. KeyDIY Europe")} /></div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="po-supplier"><PreviewText>{"Leverancier"}</PreviewText></Label>
+              <div className="flex gap-2">
+                <select id="po-supplier" required value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className="border-input bg-background h-9 min-w-0 flex-1 rounded-md border px-3 text-sm">
+                  <option value="">{t('Kies een leverancier…')}</option>
+                  {suppliers.filter((s) => s.active || s.id === supplierId).map((s) => <option key={s.id} value={s.id}>{s.name}{s.city ? ` · ${s.city}` : ''}</option>)}
+                </select>
+                <SupplierDialog onSaved={(id) => { void reloadSuppliers().then(() => setSupplierId(id)); }} trigger={<Button type="button" variant="outline" size="sm">{t('Nieuw')}</Button>} />
+              </div>
+              {suppliersFailed && <span className="text-destructive text-xs">{t('Leveranciers laden mislukt.')}</span>}
+              {supplierId && <Link className="text-muted-foreground text-xs underline underline-offset-4" href={`/admin/leveranciers/${supplierId}`}>{t('Leverancierskaart')}{(() => { const s = suppliers.find((x) => x.id === supplierId); return s ? ` · ${s.terms_days} ${t('dagen')}${s.lead_time_days != null ? ` · ${t('levertijd')} ${s.lead_time_days} ${t('dagen')}` : ''}` : ''; })()}</Link>}
+            </div>
             <div className="grid gap-1.5"><Label htmlFor="po-expected"><PreviewText>{"Verwacht op"}</PreviewText></Label><Input id="po-expected" type="date" value={expected} onChange={(e) => setExpected(e.target.value)} /></div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -320,8 +492,8 @@ function NewOrder({ onSaved }: { onSaved: () => void }) {
               </TableBody>
             </Table>
           )}
-          {error && <p className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
-          <div><Button disabled={busy || lines.length === 0}><PreviewText>{"Concept opslaan"}</PreviewText></Button></div>
+          {error && <p role="alert" className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
+          <div><Button disabled={busy || lines.length === 0 || !supplierId}><PreviewText>{"Concept opslaan"}</PreviewText></Button></div>
         </form>
       </CardContent>
       <QuickArticle draft={quick} onClose={() => setQuick(null)} onCreated={(item) => { setQuick(null); add(item); }} />
@@ -383,7 +555,7 @@ function QuickArticle({ draft, onClose, onCreated }: { draft: { name: string; sk
             </div>
             {form.condition === 'used' && <p className="text-muted-foreground text-xs"><PreviewText>{"Tweedehands krijgt een eigen kaart en een eigen intern etiket, ook zonder barcode."}</PreviewText></p>}
           </fieldset>
-          {error && <p className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
+          {error && <p role="alert" className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
           <div className="flex gap-2">
             <Button disabled={busy}><PreviewText>{"Artikel toevoegen"}</PreviewText></Button>
             <Button type="button" variant="outline" onClick={onClose}><PreviewText>{"Annuleren"}</PreviewText></Button>

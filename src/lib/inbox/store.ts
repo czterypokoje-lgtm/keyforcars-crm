@@ -91,6 +91,8 @@ export async function emailThread(input: {
   subject: string | null;
   messageId: string | null;
   references: string[];
+  /* false for automated mail: a bounce or out-of-office on a closed conversation leaves it closed. */
+  reopen?: boolean;
 }): Promise<Thread> {
   const db = admin();
   const refs = [...new Set(input.references.filter(Boolean))];
@@ -99,6 +101,7 @@ export async function emailThread(input: {
     if (hit.data?.thread_id) {
       const t = await db.from('inbox_threads').select(THREAD_COLS).eq('id', hit.data.thread_id).maybeSingle();
       if (t.data) {
+        if (input.reopen === false) return t.data as Thread;
         if ((t.data as Thread).status === 'closed') await db.from('inbox_threads').update({ status: 'open' }).eq('id', t.data.id);
         return { ...(t.data as Thread), status: 'open' };
       }
@@ -156,12 +159,17 @@ export async function addMessage(
     external_id?: string | null;
     message_id?: string | null;
     meta?: Record<string, unknown> | null;
+    /* When the mail was received, so a mail recovered later still sorts where it belongs (0152). */
+    created_at?: string | null;
   },
-  db: SupabaseClient = admin()
+  db: SupabaseClient = admin(),
+  /* countUnread: false for mail that is stored but needs nobody's attention (bounces, newsletters; 0152). */
+  opts: { countUnread?: boolean } = {}
 ): Promise<Message | null> {
   const { data, error } = await db
     .from('inbox_messages')
-    .insert({ thread_id: thread.id, status: message.direction === 'in' ? 'received' : 'sent', ...message })
+    /* created_at only when given: an explicit null would break the column's default. */
+    .insert({ thread_id: thread.id, status: message.direction === 'in' ? 'received' : 'sent', ...message, created_at: message.created_at || undefined })
     .select(MESSAGE_COLS)
     .single();
   if (error) {
@@ -176,15 +184,37 @@ export async function addMessage(
     patch.unread = 0;
   }
   await db.from('inbox_threads').update(patch).eq('id', thread.id);
-  if (message.direction === 'in') {
+  if (message.direction === 'in' && opts.countUnread !== false) {
     const bump = await admin().rpc('inbox_bump_unread', { p_thread: thread.id });
     if (bump.error) console.error('[inbox] unread bump failed:', bump.error.message);
   }
   return data as Message;
 }
 
+/** The message stored under a provider id, if any (a re-run finds what an earlier attempt already wrote). */
+export async function messageByExternalId(externalId: string, db: SupabaseClient = admin()): Promise<Message | null> {
+  const { data, error } = await db.from('inbox_messages').select(MESSAGE_COLS).eq('external_id', externalId).maybeSingle();
+  if (error) throw new Error(`inbox message lookup: ${error.message}`);
+  return (data as Message | null) ?? null;
+}
+
 export async function setMessageStatus(externalId: string, status: Message['status'], error?: string | null) {
   await admin().from('inbox_messages').update({ status, error: error ?? null }).eq('external_id', externalId);
+}
+
+/**
+ * A sender we already deal with: a lead with this address, or a thread we have
+ * answered. Such a sender is never filed as "automated" on header hints alone
+ * (Exchange and dealer systems add List-Unsubscribe and similar to real mail).
+ */
+export async function isKnownContact(email: string, db: SupabaseClient = admin()): Promise<boolean> {
+  const e = normaliseEmail(email);
+  if (!e) return false;
+  const [lead, answered] = await Promise.all([
+    db.from('leads').select('id').ilike('email', e).limit(1),
+    db.from('inbox_threads').select('id').eq('email', e).not('last_outbound_at', 'is', null).limit(1),
+  ]);
+  return Boolean(lead.data?.length || answered.data?.length);
 }
 
 /** Match the thread to a lead by phone or e-mail, newest lead first. */

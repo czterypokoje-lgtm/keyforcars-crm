@@ -73,7 +73,7 @@ export const STOCK_OPERATIONS = {
  * choices; reading it for these left the journal line without a label.
  */
 export const moveLabel = (operation: string): string =>
-  (STOCK_OPERATIONS as Record<string, string>)[operation] ?? ({ assembly: 'Montage', correction: 'Correctie' } as Record<string, string>)[operation] ?? operation;
+  (STOCK_OPERATIONS as Record<string, string>)[operation] ?? ({ assembly: 'Montage', correction: 'Correctie', revaluation: 'Herwaardering' } as Record<string, string>)[operation] ?? operation;
 
 export const STOCK_TIME_ZONE = 'Europe/Amsterdam';
 export function stockChange(move: StockMove, english = false) {

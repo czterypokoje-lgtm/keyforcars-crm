@@ -1,17 +1,20 @@
-import { PreviewProductName, PreviewText } from '@/app/admin/PreviewLanguage';
+import { PreviewText } from '@/app/admin/PreviewLanguage';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { WAREHOUSE } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { canBookReturns, requireWarehouseUser, seesPrices } from '@/lib/crmSession';
-import { getShopOrder, shopReturnHistory, type ShopOrder } from '@/lib/kfcOrders';
+import { getShopOrder, type ShopOrder } from '@/lib/kfcOrders';
 import { readSendcloudTracking } from '@/lib/sendcloudTracking';
+import { postnlTrackUrl } from '@/lib/postnl';
 import { sampleOrders } from '@/lib/kfcSampleOrders';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { returnLocations } from '@/lib/kfcInventory';
-import { FulfilmentBadge, OrderLines, ReturnLine } from '../OrderParts';
+import { receiveLocations, returnPanel } from '@/lib/kfcReturns';
+import { shopCustomerOfOrder } from '@/lib/kfcShopCustomers';
+import { FulfilmentBadge, OrderLines, OrderNote } from '../OrderParts';
+import { ReturnPanel } from '../ReturnPanel';
 
 // Formatters live here, not in the client module: a server component cannot call a client export.
 const WHEN = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
@@ -28,13 +31,16 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   const sample = !/^[a-f0-9-]{36}$/i.test(id) ? sampleOrder(decodeURIComponent(id)) : null;
   const order = sample ?? (await getShopOrder(id));
   if (!order) notFound();
-  const history = await shopReturnHistory(sample ? [] : order.lines);
-  const lines = new Map(order.lines.map((line) => [line.id, line]));
-  const returnable = canBookReturns(user) ? order.lines.filter((line) => (history.quantities.get(line.id) ?? 0) > 0) : [];
-  const locations = returnable.length ? await returnLocations() : [];
+  // Refund ↔ return per line and "Retour ontvangen" (0132); replaces the plain return form of 0113.
+  const returns = sample ? null : await returnPanel(order.id);
+  const canBook = canBookReturns(user) && !!returns?.lines.some((line) => line.open > 0 && line.article_code);
+  const locations = canBook ? await receiveLocations() : [];
   const prices = seesPrices(user);
+  // The buyer and their other orders (0149): an office screen, so only office roles get the link.
+  const buyer = !sample && prices ? await shopCustomerOfOrder(order.id) : null;
   const trackingCode = !sample && order.carrier !== 'eigen' ? order.tracking_code : null;
-  const tracking = trackingCode && (await searchParams).tracking === '1'
+  const viaPostnl = order.carrier === 'postnl';
+  const tracking = trackingCode && !viaPostnl && (await searchParams).tracking === '1'
     ? await readSendcloudTracking(trackingCode, process.env.SENDCLOUD_PUBLIC_KEY, process.env.SENDCLOUD_SECRET_KEY) : null;
   return (
     <div className="flex flex-col gap-6">
@@ -45,34 +51,18 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
         <FulfilmentBadge value={order.fulfilment} />
       </div>
       <div className="grid gap-4 md:grid-cols-4">
-        <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Verzendadres</CardTitle></CardHeader><CardContent className="text-sm leading-snug">{order.ship_street ? <>{order.ship_company && <div>{order.ship_company}</div>}<div>{order.ship_name}</div><div>{order.ship_street}</div><div>{order.ship_postcode} {order.ship_city}, {order.country}</div>{order.ship_phone && <div className="text-muted-foreground text-xs">{order.ship_phone}</div>}</> : <span className="text-muted-foreground">Niet geïmporteerd</span>}</CardContent></Card>
+        <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Verzendadres</CardTitle></CardHeader><CardContent className="text-sm leading-snug">{order.ship_street ? <>{order.ship_company && <div>{order.ship_company}</div>}<div>{order.ship_name}</div><div>{order.ship_street}</div><div>{order.ship_postcode} {order.ship_city}, {order.country}</div>{order.ship_phone && <div className="text-muted-foreground text-xs">{order.ship_phone}</div>}</> : <span className="text-muted-foreground">Niet geïmporteerd</span>}{buyer && <div className="mt-2 text-xs"><Link className="underline underline-offset-2" href={`/admin/klanten/webshop/${buyer.id}`}>Klant: {buyer.name || buyer.email || 'bekijken'}</Link><span className="text-muted-foreground"> · {buyer.orders} {buyer.orders === 1 ? 'bestelling' : 'bestellingen'}</span></div>}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase">Webshopstatus</CardTitle></CardHeader><CardContent className="text-lg font-semibold">{order.status}{order.shop_completed_at && <span className="text-muted-foreground block text-xs font-normal">afgerond teruggeschreven</span>}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase"><PreviewText>{"Betaald"}</PreviewText></CardTitle></CardHeader><CardContent className="text-lg font-semibold">{order.paid_at ? WHEN.format(new Date(order.paid_at)) : '—'}</CardContent></Card>
         <Card><CardHeader className="pb-1"><CardTitle className="text-muted-foreground text-xs font-medium uppercase"><PreviewText>{"Totaal"}</PreviewText></CardTitle></CardHeader><CardContent className="text-lg font-semibold">{prices ? <>{MONEY.format(order.total_incl_cents / 100)} <span className="text-muted-foreground text-xs font-normal">incl. btw · {MONEY.format(order.total_excl_cents / 100)} excl.</span></> : '—'}</CardContent></Card>
       </div>
       {sample && <p className="text-muted-foreground rounded-lg border border-dashed px-3 py-2 text-xs">Voorbeeldbestelling. Picken en verzenden werken zodra de echte bestellingen van de webshops zijn geïmporteerd.</p>}
       <OrderLines order={order} canAct={!sample} />
-      {returnable.length > 0 && <Card>
-        <CardHeader><CardTitle><PreviewText>Fysieke retour</PreviewText></CardTitle></CardHeader>
-        <CardContent className="grid gap-4">
-          {returnable.map((line) => <ReturnLine key={line.id} line={line} maximum={history.quantities.get(line.id)!} locations={locations} />)}
-        </CardContent>
-      </Card>}
-      {history.returns.length > 0 && <Card>
-        <CardHeader><CardTitle><PreviewText>Retourgeschiedenis</PreviewText></CardTitle></CardHeader>
-        <CardContent>
-          <ul className="divide-y text-sm">
-            {history.returns.map((move) => {
-              const line = lines.get(move.order_line_id)!;
-              return <li key={move.id} className="flex flex-wrap items-baseline justify-between gap-2 py-2">
-                <span><PreviewProductName sku={line.sku}>{line.name}</PreviewProductName> · {move.delta} ×</span>
-                <span><PreviewText>Retour geboekt op</PreviewText> <time dateTime={move.created_at}>{WHEN.format(new Date(move.created_at))}</time></span>
-              </li>;
-            })}
-          </ul>
-        </CardContent>
-      </Card>}
-      {trackingCode && <Card><CardHeader><CardTitle><PreviewText>Vervoerder volgen</PreviewText></CardTitle></CardHeader>
+      {!sample && <OrderNote order={order} canEdit={prices} />}
+      {returns && <ReturnPanel orderId={order.id} panel={returns} locations={locations} canBook={canBook} prices={prices} />}
+      {trackingCode && viaPostnl && <p className="text-sm"><a className="underline" target="_blank" rel="noreferrer"
+        href={postnlTrackUrl(trackingCode, order.country ?? null, 'ship_postcode' in order ? order.ship_postcode ?? null : null)}>Volg bij PostNL · {trackingCode}</a></p>}
+      {trackingCode && !viaPostnl && <Card><CardHeader><CardTitle><PreviewText>Vervoerder volgen</PreviewText></CardTitle></CardHeader>
         <CardContent className="grid gap-2 text-sm">
           {tracking?.state === 'available' ? <>
             {tracking.event ? <p>{tracking.event.status.replaceAll('-', ' ')} · {WHEN.format(new Date(tracking.event.timestamp))}</p>

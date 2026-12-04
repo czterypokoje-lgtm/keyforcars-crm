@@ -1,7 +1,8 @@
 import { requireOfficeUserApi, requireWarehouseUserApi, seesPrices } from '@/lib/crmSession';
 import {
   amsterdamToUtc, APPOINTMENT_SOURCES, bookAppointment, cancelAppointment, cleanEmail, cleanPhone, cleanText, cleanYear,
-  isDay, isTime, isUuid, listAppointments, moveAppointment, setAppointmentStatus, WorkshopUnavailable, type AppointmentSource,
+  isDay, isTime, isUuid, listAppointments, listExternalEvents, maskPhones, moveAppointment, setAppointmentStatus, WorkshopUnavailable,
+  type AppointmentSource,
 } from '@/lib/workshopAgenda';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,8 @@ const unavailable = (error: unknown) => {
  * Workshop appointments for the CRM calendar.
  * GET: office and warehouse roles. The warehouse and picker see the schedule
  * (customer name, service, car, time) but not the phone, e-mail or notes.
+ * The same answer carries the entries imported from another calendar
+ * (externalEvents, migration 0147): shown next to the appointments, read-only.
  * POST (create) and PATCH (move, cancel, status): office roles only.
  */
 export async function GET(request: Request) {
@@ -31,10 +34,14 @@ export async function GET(request: Request) {
   }
   if (calendar && !isUuid(calendar)) return json({ error: 'Ongeldige kalender' }, 400);
   try {
-    const rows = await listAppointments(new Date(from).toISOString(), new Date(to).toISOString(), calendar);
+    const fromIso = new Date(from).toISOString();
+    const toIso = new Date(to).toISOString();
+    const [rows, external] = await Promise.all([listAppointments(fromIso, toIso, calendar), listExternalEvents(fromIso, toIso)]);
     const office = seesPrices(auth.user);
     return json({
       appointments: office ? rows : rows.map((row) => ({ ...row, customer_phone: null, customer_email: null, notes: null })),
+      // Imported calendar entries are free text and often hold a phone number: the same rule as above.
+      externalEvents: office ? external : external.map((row) => ({ ...row, title: maskPhones(row.title), description: null, location: null })),
       canEdit: office,
     });
   } catch (error) {

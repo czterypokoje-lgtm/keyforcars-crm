@@ -9,7 +9,8 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
  * Credentials come from the environment, one pair per shop:
  *   WOO_<SHOP>_KEY, WOO_<SHOP>_SECRET          REST API key (read/write)
  *   WOO_<SHOP>_WEBHOOK_SECRET                  the webhook's secret
- * with <SHOP> = KEYFORCARS, KLAPSLEUTELS, REMKEYS. The owner creates them in
+ *   WOO_<SHOP>_FORM_SECRET                     the site forms' secret (optional; forms are off without it)
+ * with <SHOP> = KEYFORCARS, KLAPSLEUTELS. The owner creates them in
  * WooCommerce (Settings → Advanced → REST API) and pastes them into Vercel.
  *
  * Import rules (docs/kfc-crm-plan.md §5.2): unique on (shop, order id), an
@@ -21,17 +22,25 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 export const WOO_SHOPS = {
   'keyforcars.nl': 'KEYFORCARS',
   'klapsleutels.nl': 'KLAPSLEUTELS',
-  'remkeys.com': 'REMKEYS',
 } as const;
 export type WooShop = keyof typeof WOO_SHOPS;
 export const isWooShop = (value: string): value is WooShop => value in WOO_SHOPS;
 
-export function wooCredentials(shop: WooShop) {
+/**
+ * A shop setting from the environment. Names are case-sensitive, and the shop
+ * part gets typed in lower case (WOO_keyforcars_SECRET): both spellings count,
+ * and stray spaces around a pasted value are dropped.
+ */
+export function wooSetting(shop: WooShop, name: string): string {
   const tag = WOO_SHOPS[shop];
+  return (process.env[`WOO_${tag}_${name}`] ?? process.env[`WOO_${tag.toLowerCase()}_${name}`] ?? process.env[`woo_${tag.toLowerCase()}_${name.toLowerCase()}`] ?? '').trim();
+}
+
+export function wooCredentials(shop: WooShop) {
   return {
-    key: process.env[`WOO_${tag}_KEY`] ?? '',
-    secret: process.env[`WOO_${tag}_SECRET`] ?? '',
-    webhook: process.env[`WOO_${tag}_WEBHOOK_SECRET`] ?? '',
+    key: wooSetting(shop, 'KEY'), secret: wooSetting(shop, 'SECRET'), webhook: wooSetting(shop, 'WEBHOOK_SECRET'),
+    /** The site forms' own secret (/api/woo/<shop>/form), sent as a header by the form plugin. */
+    form: wooSetting(shop, 'FORM_SECRET'),
   };
 }
 export const wooConfigured = (shop: WooShop) => { const c = wooCredentials(shop); return !!(c.key && c.secret); };
@@ -39,6 +48,8 @@ export const wooConfigured = (shop: WooShop) => { const c = wooCredentials(shop)
 interface WooLine { id: number; sku: string; name: string; quantity: number; total: string; total_tax: string; price: number | string }
 export interface WooOrder {
   id: number; number: string; status: string; currency: string;
+  /** The shop account that placed it; 0 for a guest checkout. */
+  customer_id?: number;
   date_created_gmt: string; date_modified_gmt: string; date_paid_gmt: string | null;
   total: string; total_tax: string; shipping_total: string; shipping_tax: string;
   billing?: { email?: string; country?: string; phone?: string; first_name?: string; last_name?: string; company?: string; address_1?: string; address_2?: string; postcode?: string; city?: string };
@@ -50,15 +61,44 @@ export interface WooOrder {
 const cents = (value: string | number | null | undefined) => Math.round(Number(value ?? 0) * 100);
 const gmt = (value: string | null | undefined) => (value ? `${value}Z` : null);
 
-async function wooFetch(shop: WooShop, path: string, init: RequestInit = {}) {
+/**
+ * One authenticated request to a shop. Basic auth first. Some hosts drop the
+ * Authorization header before WordPress sees it, and WooCommerce then answers
+ * 401 to a valid key; its documented way around that is the key pair as query
+ * parameters (HTTPS only), so a 401 is retried once that way. The timeout keeps
+ * a hung shop from holding the import, the nightly reconcile or the "ship"
+ * write-back until the platform kills the function.
+ */
+export async function wooRequest(shop: WooShop, path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<Response> {
   const { key, secret } = wooCredentials(shop);
   if (!key || !secret) throw new Error(`WooCommerce credentials for ${shop} are not configured.`);
-  const response = await fetch(`https://${shop}/wp-json/wc/v3${path}`, {
-    ...init,
-    headers: { Authorization: `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
-    cache: 'no-store',
-  });
-  if (!response.ok) throw new Error(`${shop} ${path}: HTTP ${response.status}`);
+  const url = `https://${shop}/wp-json/wc/v3${path}`;
+  const headers = { 'Content-Type': 'application/json', ...(init.headers ?? {}) };
+  const signal = () => init.signal ?? AbortSignal.timeout(timeoutMs);
+  const first = await fetch(url, { ...init, cache: 'no-store', signal: signal(), headers: { Authorization: `Basic ${Buffer.from(`${key}:${secret}`).toString('base64')}`, ...headers } });
+  if (first.status !== 401) return first;
+  const pair = new URLSearchParams({ consumer_key: key, consumer_secret: secret }).toString();
+  return fetch(`${url}${url.includes('?') ? '&' : '?'}${pair}`, { ...init, cache: 'no-store', signal: signal(), headers });
+}
+
+/** WooCommerce's own words for a refusal ({code, message}), so the screen says why and not only "HTTP 401". */
+export async function wooReason(response: Response): Promise<string> {
+  const body = (await response.text().catch(() => '')).slice(0, 400);
+  try {
+    const json = JSON.parse(body) as { code?: string; message?: string };
+    return [json.code, json.message].filter(Boolean).join(': ').slice(0, 200);
+  } catch {
+    return body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+}
+
+async function wooFetch(shop: WooShop, path: string, init: RequestInit = {}) {
+  const response = await wooRequest(shop, path, init);
+  if (!response.ok) {
+    const reason = await wooReason(response);
+    // The path without its query: a retried request carries the key pair there.
+    throw new Error(`${shop} ${path.split('?')[0]}: HTTP ${response.status}${reason ? ` (${reason})` : ''}`);
+  }
   return response;
 }
 
@@ -79,12 +119,31 @@ async function syncRefunds(shop: WooShop, order: WooOrder, orderId: string) {
   }
 }
 
-/** Store or refresh one order. Returns 'inserted' | 'updated' | 'unchanged'. */
-export async function upsertOrder(shop: WooShop, order: WooOrder): Promise<'inserted' | 'updated' | 'unchanged'> {
+/**
+ * The buyer of an order (migration 0149): one kfc_shop_customers row per e-mail
+ * address (or phone number), refreshed from the newest order. Never fails the
+ * import: before 0149 is applied the function does not exist, and whatever is
+ * missed here the nightly backfill links.
+ */
+async function linkCustomer(orderId: string): Promise<void> {
+  try {
+    const { error } = await createSupabaseAdminClient().rpc('kfc_link_order_customer', { p_order: orderId });
+    if (error) console.warn(`[kfc-woo] customer of order ${orderId} not linked: ${error.message}`);
+  } catch (cause) {
+    console.warn(`[kfc-woo] customer of order ${orderId} not linked: ${(cause as Error).message}`);
+  }
+}
+
+/**
+ * Store or refresh one order. Returns 'inserted' | 'updated' | 'unchanged'.
+ * `force` skips the "only when the shop's copy is newer" rule (an order taken
+ * back out of the bin must overwrite the 'trash' the CRM wrote itself).
+ */
+export async function upsertOrder(shop: WooShop, order: WooOrder, options: { force?: boolean } = {}): Promise<'inserted' | 'updated' | 'unchanged'> {
   const db = createSupabaseAdminClient();
   const modified = gmt(order.date_modified_gmt)!;
   const existing = await db.from('kfc_shop_orders').select('id, modified_at, fulfilment').eq('shop', shop).eq('woo_order_id', order.id).maybeSingle();
-  if (existing.data && Date.parse(existing.data.modified_at) >= Date.parse(modified)) {
+  if (existing.data && !options.force && Date.parse(existing.data.modified_at) >= Date.parse(modified)) {
     await syncRefunds(shop, order, existing.data.id);
     return 'unchanged';
   }
@@ -123,7 +182,26 @@ export async function upsertOrder(shop: WooShop, order: WooOrder): Promise<'inse
     if (result.error) throw new Error(`Lines ${shop}#${order.number}: ${result.error.message}`);
   }
   await syncRefunds(shop, order, orderId);
+  await linkCustomer(orderId);
   return existing.data ? 'updated' : 'inserted';
+}
+
+/**
+ * The shop binned or deleted an order (order.deleted carries only the id, and
+ * the REST list no longer returns it, so the nightly reconcile cannot see it).
+ * An order that has not shipped is closed like a cancelled one, which releases
+ * its reservations (triggers 0091/0092). A shipped order is a sale that
+ * happened and is left as it is.
+ */
+export async function markOrderDeleted(shop: WooShop, wooOrderId: number): Promise<'closed' | 'kept' | 'unknown'> {
+  const db = createSupabaseAdminClient();
+  const existing = await db.from('kfc_shop_orders').select('id, fulfilment').eq('shop', shop).eq('woo_order_id', wooOrderId).maybeSingle();
+  if (existing.error) throw new Error(`Order ${shop}#${wooOrderId}: ${existing.error.message}`);
+  if (!existing.data) return 'unknown';
+  if (!['open', 'picked'].includes(existing.data.fulfilment)) return 'kept';
+  const { error } = await db.from('kfc_shop_orders').update({ status: 'trash' }).eq('id', existing.data.id);
+  if (error) throw new Error(`Order ${shop}#${wooOrderId}: ${error.message}`);
+  return 'closed';
 }
 
 /** One page of up to 100 orders. `after` and `modifiedAfter` are ISO strings. */

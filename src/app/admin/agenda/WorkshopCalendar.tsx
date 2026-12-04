@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useCalendarController } from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/react/daygrid';
 import interactionPlugin from '@fullcalendar/react/interaction';
@@ -16,10 +17,11 @@ import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { usePreviewLanguage } from '../PreviewLanguage';
+import { agendaEntryKind } from '@/lib/agendaEntryParse';
 import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes, isoWeekday } from '@/lib/amsterdamTime';
-import type { WorkshopAppointment, WorkshopSettings } from '@/lib/workshopAgenda';
+import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, calendarText } from './calendarText';
-import { AppointmentDetailDialog, NewAppointmentDialog } from './AppointmentDialogs';
+import { AppointmentDetailDialog, ExternalEventDialog, NewAppointmentDialog } from './AppointmentDialogs';
 import { WorkshopSettingsSheet } from './WorkshopSettingsSheet';
 
 /*
@@ -28,10 +30,28 @@ import { WorkshopSettingsSheet } from './WorkshopSettingsSheet';
  * prev/today/next, view select, add button) and the same FullCalendar views
  * component. The data and the calendar list come from the CRM instead of the
  * demo events. Monday-first, 24-hour, Europe/Amsterdam.
+ *
+ * Entries imported from another calendar (migration 0147) are drawn next to
+ * the appointments in a neutral colour, as they were written: all-day lines,
+ * overlaps and all. They are read-only and are no appointments, so they do not
+ * count in the header and cannot be dragged.
  */
 
 const plugins = [dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin, multiMonthPlugin];
 const TIME_FORMAT = { hour: '2-digit', minute: '2-digit', hour12: false } as const;
+const EXTERNAL_PREFIX = 'ext-';
+/*
+ * Imported entries are tinted by what they are about, light with dark text, so
+ * a full month stays readable and the real appointments (the calendar's own
+ * solid colour) stand out among them.
+ */
+const KIND_STYLE = {
+  job: { color: '#dbeafe', contrastColor: '#1e3a8a' },
+  off: { color: '#fde68a', contrastColor: '#78350f' },
+  note: { color: '#e5e7eb', contrastColor: '#374151' },
+} as const;
+const IMPORT_NOTE = 'Google Agenda: ';
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 export default function WorkshopCalendar({ initialSettings, canEdit, today: serverToday }: {
   initialSettings: WorkshopSettings | null; canEdit: boolean; today: string;
@@ -49,9 +69,11 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
   const [range, setRange] = useState<{ start: string; end: string } | null>(null);
   const [dateInfo, setDateInfo] = useState({ title: '', days: 0, start: 0, end: 0 });
   const [reload, setReload] = useState(0);
-  const [loaded, setLoaded] = useState<{ key: string; appointments: WorkshopAppointment[]; error: boolean }>({ key: '', appointments: [], error: false });
+  const [loaded, setLoaded] = useState<{ key: string; appointments: WorkshopAppointment[]; external: WorkshopExternalEvent[]; error: boolean }>({ key: '', appointments: [], external: [], error: false });
+  const [showImported, setShowImported] = useState(true);
   const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedExternalId, setSelectedExternalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState('');
 
@@ -61,7 +83,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
     const ctrl = new AbortController();
     fetch(`/api/admin/workshop/appointments?${new URLSearchParams({ from: range.start, to: range.end })}`, { signal: ctrl.signal, cache: 'no-store' })
       .then((r) => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
-      .then((body: { appointments: WorkshopAppointment[] }) => setLoaded({ key: loadKey, appointments: body.appointments, error: false }))
+      .then((body: { appointments: WorkshopAppointment[]; externalEvents?: WorkshopExternalEvent[] }) => setLoaded({ key: loadKey, appointments: body.appointments, external: body.externalEvents ?? [], error: false }))
       .catch((error) => { if (error.name !== 'AbortError') setLoaded((prev) => ({ ...prev, key: loadKey, error: true })); });
     return () => ctrl.abort();
   }, [loadKey, range]);
@@ -87,16 +109,43 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
     const start = Date.parse(a.starts_at);
     return start >= dateInfo.start && start < dateInfo.end;
   }).length;
+  // An imported line that was also booked as a real appointment (its note starts with the line) is shown once, as the appointment.
+  const imported = useMemo(() => {
+    if (!showImported) return [];
+    const booked = new Set(visible.filter((a) => a.notes?.startsWith(IMPORT_NOTE))
+      .map((a) => `${amsterdamParts(a.starts_at).day}|${oneLine(a.notes!.slice(IMPORT_NOTE.length).split('\n')[0])}`));
+    if (!booked.size) return loaded.external;
+    return loaded.external.filter((e) => !booked.has(`${amsterdamParts(e.starts_at).day}|${oneLine(e.title)}`));
+  }, [showImported, loaded.external, visible]);
+  const importedCount = imported.filter((e) => Date.parse(e.ends_at) > dateInfo.start && Date.parse(e.starts_at) < dateInfo.end).length;
+  const importedAllDay = imported.some((e) => e.all_day);
 
   const events = useMemo(() => [
+    ...imported.map((e) => ({
+      id: `${EXTERNAL_PREFIX}${e.id}`,
+      // On the tile: the line exactly as it was typed, so it reads and sorts like the calendar staff know.
+      // The detail window is where it is split into car, plate, phone and price.
+      title: e.title,
+      // An all-day entry runs from local midnight to local midnight; the calendar wants plain dates for it.
+      ...(e.all_day
+        ? { start: amsterdamParts(e.starts_at).day, end: amsterdamParts(e.ends_at).day, allDay: true }
+        // 'block': in the month view a timed entry gets the same bar as an all-day one, not a bare line of text.
+        : { start: e.starts_at, end: e.ends_at, display: 'block' }),
+      ...KIND_STYLE[agendaEntryKind(e.title)],
+      editable: false,
+    })),
     ...visible.map((a) => {
       const service = serviceById.get(a.service_id);
+      const car = [a.vehicle_make, a.vehicle_model].filter(Boolean).join(' ');
+      const who = car || (a.customer_name.startsWith('Onbekend') ? '' : a.customer_name);
       return {
         id: a.id,
-        title: service ? (english ? service.name_en : service.name_nl) : a.customer_name,
+        title: [service ? (english ? service.name_en : service.name_nl) : a.customer_name, service ? who : ''].filter(Boolean).join(' · '),
         start: a.starts_at,
         end: a.ends_at,
-        color: calendarById.get(a.calendar_id)?.color,
+        display: 'block',
+        // Without a colour a block is white text on nothing; the fallback is the default calendar colour of 0104.
+        color: calendarById.get(a.calendar_id)?.color ?? '#2563eb',
         editable: canEdit && ['gepland', 'bevestigd'].includes(a.status),
       };
     }),
@@ -108,7 +157,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
       end: c.ends_at,
       display: 'background',
     })),
-  ], [visible, settings, selectedCalendar, serviceById, calendarById, english, canEdit, text.blocked, text.closed]);
+  ], [imported, visible, settings, selectedCalendar, serviceById, calendarById, english, canEdit, text.blocked, text.closed]);
 
   // Opening hours from the CRM; FullCalendar counts Sunday as 0.
   const businessHours = useMemo(() => (settings?.hours ?? []).filter((h) => !h.closed && h.open_time && h.close_time)
@@ -132,6 +181,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
     setDraft({ date, time: time ?? (hours?.open_time ?? '09:00') });
   };
   const selected = selectedId ? loaded.appointments.find((a) => a.id === selectedId) ?? null : null;
+  const selectedExternal = selectedExternalId ? loaded.external.find((e) => e.id === selectedExternalId) ?? null : null;
   const status = !range || loaded.key !== loadKey ? 'loading' : loaded.error ? 'error' : 'ready';
 
   return (
@@ -141,7 +191,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
           <div className="flex min-w-0 shrink-0 flex-col gap-1">
             <div className="text-lg leading-none font-medium capitalize" data-testid="calendar-title">{dateInfo.title}</div>
             <p className="text-muted-foreground text-sm" data-testid="calendar-count">
-              {text.days(dateInfo.days)} - {text.appointments(eventCount)}
+              {text.days(dateInfo.days)} - {text.appointments(eventCount)}{importedCount > 0 && ` - ${text.importedCount(importedCount)}`}
             </p>
           </div>
 
@@ -159,6 +209,12 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {(loaded.external.length > 0 || !showImported) && (
+              <Button variant={showImported ? 'secondary' : 'outline'} aria-pressed={showImported} data-testid="imported-toggle"
+                onClick={() => setShowImported((on) => !on)}>
+                {text.imported}
+              </Button>
+            )}
             <ButtonGroup>
               <Button size="icon" variant="outline" onClick={() => controller.prev()} aria-label={text.previous}>
                 <ChevronLeft />
@@ -188,6 +244,9 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
                   <Plus data-icon="inline-start" />
                   {text.newAppointment}
                 </Button>
+                <Button asChild variant="outline" data-testid="price-list-link">
+                  <Link href="/admin/agenda/prijzen">{text.priceList}</Link>
+                </Button>
                 <Button size="icon" variant="outline" onClick={() => setSettingsOpen(true)} aria-label={text.settings}>
                   <Settings />
                 </Button>
@@ -196,6 +255,17 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
           </div>
         </div>
 
+        {imported.length > 0 && (
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs" data-testid="calendar-legend">
+            <span className="flex items-center gap-1.5"><span className="bg-primary size-2.5 rounded-sm" />{text.legendAppointment}</span>
+            {(['job', 'note', 'off'] as const).map((kind) => (
+              <span key={kind} className="flex items-center gap-1.5">
+                <span className="size-2.5 rounded-sm" style={{ backgroundColor: KIND_STYLE[kind].color, outline: `1px solid ${KIND_STYLE[kind].contrastColor}33` }} />
+                {text.legend[kind]}
+              </span>
+            ))}
+          </div>
+        )}
         {!canEdit && <p className="text-muted-foreground border-b px-4 py-2 text-xs">{text.readOnly}</p>}
         {notice && <p role="status" className="border-b px-4 py-2 text-sm">{notice}</p>}
         {status === 'error' && (
@@ -221,9 +291,10 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
             businessHours={businessHours}
             slotMinTime={slotBounds.slotMinTime}
             slotMaxTime={slotBounds.slotMaxTime}
-            allDaySlot={false}
+            allDaySlot={importedAllDay}
             navLinks
-            dayMaxEvents
+            // Three lines per day and the rest behind "+n", so a month stays about one screen high.
+            dayMaxEvents={3}
             editable={canEdit}
             eventDurationEditable={false}
             datesSet={(info) => {
@@ -242,6 +313,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
             eventClick={(info) => {
               if (info.event.id.startsWith('closure-')) return;
               info.jsEvent.preventDefault();
+              if (info.event.id.startsWith(EXTERNAL_PREFIX)) { setSelectedExternalId(info.event.id.slice(EXTERNAL_PREFIX.length)); return; }
               setSelectedId(info.event.id);
             }}
             eventDrop={async (info) => {
@@ -274,6 +346,9 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
         <AppointmentDetailDialog appointment={selected} settings={settings} canEdit={canEdit} text={text} english={english}
           onClose={() => setSelectedId(null)}
           onChanged={(message, day) => { flash(message); if (day) controller.gotoDate?.(day); setReload((n) => n + 1); }} />
+      )}
+      {selectedExternal && (
+        <ExternalEventDialog event={selectedExternal} text={text} english={english} onClose={() => setSelectedExternalId(null)} />
       )}
       {canEdit && settings && (
         <WorkshopSettingsSheet key={settingsOpen ? 'open' : 'closed'} open={settingsOpen} onOpenChange={setSettingsOpen}

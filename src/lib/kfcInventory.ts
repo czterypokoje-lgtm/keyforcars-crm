@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { readPhoto, writePhoto } from '@/lib/kfcStockStore';
-import { getCrmUser, seesPrices, type CrmUser } from '@/lib/crmSession';
+import { getCrmUser, seesPurchasePrices, type CrmUser } from '@/lib/crmSession';
 import type { StockArticle, StockBatch, StockBin, StockMove, StockState } from '@/lib/keyforcarsStock';
 import catalog from '@/data/keyforcars-stock.json';
 import { ARTICLE_CODE, WORKSHOP_PREFIX } from '@/lib/stockCatalog';
@@ -45,10 +45,36 @@ const RPC_MESSAGES: Record<string, [string, number]> = {
   KFC_UNKNOWN_ARTICLE: ['Onbekend artikel.', 400],
   KFC_BAD_LABOUR: ['Controleer het arbeidsloon.', 400],
   kfc_count_photos_pkey: ['Een of meer foto\'s zijn al eerder geteld. Haal ze uit de selectie.', 409],
+  // Purchase order close (0139).
+  KFC_PO_NOT_ORDERED: ['Alleen een bestelde inkooporder kan worden afgesloten.', 409],
+  KFC_PO_REASON_REQUIRED: ['Geef een reden voor het afsluiten.', 400],
+  KFC_PO_FULLY_RECEIVED: ['Alles is al ontvangen; deze order hoeft niet afgesloten te worden.', 409],
+  KFC_PO_NOT_FOUND: ['Inkooporder niet gevonden.', 404],
+  KFC_PO_CLOSED: ['Deze inkooporder is afgesloten; er kan niets meer op ontvangen worden.', 409],
+  KFC_PO_CANCELLED: ['Deze inkooporder is geannuleerd; er kan niets op ontvangen worden.', 409],
+  // Raised by other migrations; listed here so their errors read well everywhere.
+  KFC_NOT_PICKED: ['Nog niet alles is gepickt. Pick eerst alle regels.', 409],
+  KFC_PERIOD_LOCKED: ['Deze periode is afgesloten. Boek op een latere datum of laat de eigenaar de periode heropenen.', 409],
 };
 
 export class StockError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
+}
+
+/**
+ * PostgREST returns at most 1,000 rows per call; page through for larger reads.
+ * Lives here, next to StockError, so every kfc module can use it without an
+ * import cycle (kfcOrders re-exports it for its existing importers).
+ */
+export async function fetchAll<T>(build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>, pageSize = 1000, max = 50000): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; from < max; from += pageSize) {
+    const { data, error } = await build(from, from + pageSize - 1);
+    if (error) throw new StockError(`Lezen mislukt: ${error.message}`, 500);
+    out.push(...(data ?? []));
+    if (!data || data.length < pageSize) break;
+  }
+  return out;
 }
 
 function rpcError(error: { message: string }): StockError {
@@ -90,20 +116,23 @@ export async function loadState(user: CrmUser): Promise<StockState> {
   const [locs, workshop, levels, moves, photos, batches] = await Promise.all([
     locations(),
     db.from('kfc_articles').select('code, name, sku, image, category').like('code', `${WORKSHOP_PREFIX}%`).order('code'),
-    db.from('kfc_stock_levels').select('article_code, location_id, quantity, minimum'),
+    // Paged: past 1,000 bins a single call silently dropped the rest, and the screen showed stock as missing.
+    fetchAll<{ article_code: string; location_id: string; quantity: number; minimum: number }>((a, b) =>
+      db.from('kfc_stock_levels').select('article_code, location_id, quantity, minimum').order('article_code').order('location_id').range(a, b)),
     db.from('kfc_stock_moves')
       .select('article_code, location_id, delta, quantity_after, unit_cost_cents, reason, sales_invoice_id, count_batch_id, note, photo_path, created_at, idempotency_key')
       .order('created_at', { ascending: false }).limit(MOVE_LIMIT),
-    db.from('kfc_articles').select('code, photo_version').not('photo_version', 'is', null),
+    fetchAll<{ code: string; photo_version: string }>((a, b) =>
+      db.from('kfc_articles').select('code, photo_version').not('photo_version', 'is', null).order('code').range(a, b)),
     db.from('kfc_count_batches').select('id, line_count, created_at, kfc_count_photos (sha256)').order('created_at', { ascending: false }).limit(500),
   ]);
-  for (const result of [workshop, levels, moves, photos, batches]) {
+  for (const result of [workshop, moves, batches]) {
     if (result.error) throw new StockError(`Voorraad lezen mislukt: ${result.error.message}`, 500);
   }
   const at = (id: string | null) => (id ? locs.get(id) : undefined);
   const state: StockState = {
     workshop: (workshop.data ?? []).map((row) => ({ id: row.code, name: row.name, sku: row.sku, image: row.image, category: row.category, sources: [] }) as StockArticle),
-    bins: (levels.data ?? []).map((row): StockBin => ({
+    bins: levels.map((row): StockBin => ({
       article: row.article_code, shelf: at(row.location_id)?.shelf ?? '', box: at(row.location_id)?.box ?? '',
       quantity: row.quantity, minimum: row.minimum,
     })),
@@ -120,13 +149,13 @@ export async function loadState(user: CrmUser): Promise<StockState> {
       if (row.count_batch_id) move.batch = row.count_batch_id;
       return move;
     }),
-    photos: Object.fromEntries((photos.data ?? []).map((row) => [row.code, row.photo_version as string])),
+    photos: Object.fromEntries(photos.map((row) => [row.code, row.photo_version])),
     batches: (batches.data ?? []).map((row): StockBatch => ({
       id: row.id, time: row.created_at, lines: row.line_count,
       photos: ((row.kfc_count_photos as { sha256: string }[] | null) ?? []).map((p) => p.sha256),
     })),
   };
-  return seesPrices(user) ? state : stripPrices(state);
+  return seesPurchasePrices(user) ? state : stripPrices(state);
 }
 
 function stripPrices(state: StockState): StockState {
@@ -135,10 +164,59 @@ function stripPrices(state: StockState): StockState {
 
 /** Physical · unusable · reserved · available · incoming, for articles that have any of them. */
 export async function positions(): Promise<Position[]> {
-  const { data, error } = await admin().from('kfc_stock_position').select('*')
-    .or('physical.neq.0,reserved.neq.0,incoming.neq.0');
-  if (error) throw new StockError(`Voorraadstanden lezen mislukt: ${error.message}`, 500);
-  return data as Position[];
+  return fetchAll<Position>((a, b) => admin().from('kfc_stock_position').select('*')
+    .or('physical.neq.0,reserved.neq.0,incoming.neq.0').order('article_code').range(a, b));
+}
+
+/**
+ * Barcode → article code, for scanning: the manufacturer's EAN on a product,
+ * next to our own label code. Only barcodes that belong to exactly one
+ * article: a barcode on two cards cannot pick one, so it stays "unknown".
+ */
+export async function barcodeIndex(): Promise<Record<string, string>> {
+  const rows = await fetchAll<{ code: string; ean: string[] | null }>((a, b) =>
+    admin().from('kfc_articles').select('code, ean').neq('ean', '{}').order('code').range(a, b));
+  const index: Record<string, string> = {};
+  const shared = new Set<string>();
+  for (const row of rows) {
+    for (const raw of row.ean ?? []) {
+      const key = raw.trim().toUpperCase();
+      if (!key) continue;
+      if (index[key] && index[key] !== row.code) shared.add(key);
+      else index[key] = row.code;
+    }
+  }
+  for (const key of shared) delete index[key];
+  return index;
+}
+
+const BARCODE = /^[0-9A-Za-z.\-]{4,40}$/;
+
+/**
+ * Teach the system a barcode while counting: the scan was unknown, the person
+ * picked the article, and from now on that barcode finds it. Appends only
+ * (never removes one), through the same checked write the article editor uses
+ * (migration 0134): a barcode that already belongs to another article is
+ * refused there, and the change lands in the article's history.
+ */
+export async function linkBarcode(article: string, barcode: string, user: CrmUser): Promise<void> {
+  const code = barcode.trim();
+  if (!articleCode.test(article) || !BARCODE.test(code)) throw new StockError('Controleer de barcode (4 tot 40 letters, cijfers, punt of streepje).');
+  const db = admin();
+  const current = await db.from('kfc_articles').select('ean').eq('code', article).maybeSingle();
+  if (current.error) throw new StockError(`Artikel lezen mislukt: ${current.error.message}`, 500);
+  if (!current.data) throw new StockError('Onbekend artikel.', 404);
+  const ean = (current.data.ean as string[] | null) ?? [];
+  if (ean.some((existing) => existing.trim().toUpperCase() === code.toUpperCase())) return;
+  if (ean.length >= 20) throw new StockError('Dit artikel heeft al 20 barcodes.', 409);
+  const { error } = await db.rpc('kfc_bulk_update_articles', {
+    p_changes: [{ code: article, before: { ean }, after: { ean: [...ean, code] } }], p_user: user.id,
+  });
+  if (!error) return;
+  const taken = /KFC_DUPLICATE_BARCODE:(\S+)/.exec(error.message);
+  if (taken) throw new StockError(`Barcode ${taken[1]} hoort al bij een ander artikel.`, 409);
+  if (error.message.includes('KFC_CONFLICT')) throw new StockError('Het artikel is intussen gewijzigd. Probeer het opnieuw.', 409);
+  throw new StockError(`Barcode koppelen mislukt: ${error.message}`, 500);
 }
 
 export async function articleExists(code: string): Promise<boolean> {
@@ -330,6 +408,20 @@ function decodeJpeg(photo: unknown, max: number): Uint8Array {
   return image;
 }
 
+const bundledIds = new Set((catalog as StockArticle[]).map((article) => article.id));
+
+/**
+ * Article cards that exist only in the database (imported in Artikelbeheer or by SQL), in the catalogue's shape.
+ * The stock screens work from the bundled shop catalogue (src/data/keyforcars-stock.json); without these, a card
+ * added after the build could not be found, scanned or counted there. Workshop articles come with the state.
+ */
+export async function databaseCatalog(): Promise<StockArticle[]> {
+  const rows = await fetchAll<{ code: string; name: string; sku: string | null; image: string | null; category: string | null }>((from, to) =>
+    admin().from('kfc_articles').select('code, name, sku, image, category').not('code', 'like', `${WORKSHOP_PREFIX}%`).order('code').range(from, to));
+  return rows.filter((row) => !bundledIds.has(row.code))
+    .map((row) => ({ id: row.code, name: row.name, sku: row.sku ?? '', image: row.image ?? '', category: row.category ?? '', sources: [] }));
+}
+
 export async function kfcGet(query: URLSearchParams): Promise<Response> {
   const user = await getCrmUser();
   if (!user) return reply({ error: 'Niet ingelogd' }, 401);
@@ -353,8 +445,10 @@ export async function kfcGet(query: URLSearchParams): Promise<Response> {
     const used = new Set(state.moves.map((move) => move.article));
     return reply({
       state,
-      ...(wantPositions ? { positions: await positions() } : {}),
-      ...(wantCatalog ? { catalog: catalog.filter((article) => used.has(article.id)) } : {}),
+      // barcodes: what a scan may match besides our own label code (see barcodeIndex). An extra:
+      // if it cannot be read, scanning falls back to code and SKU and the stock screen still loads.
+      ...(wantPositions ? { positions: await positions(), barcodes: await barcodeIndex().catch((error: unknown) => { console.error('[stock] barcode index failed', error); return {}; }) } : {}),
+      ...(wantCatalog ? { catalog: [...catalog, ...await databaseCatalog()].filter((article) => used.has(article.id)) } : {}),
     });
   } catch (error) {
     if (error instanceof StockError) return reply({ error: error.message }, error.status);
@@ -370,6 +464,10 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
       if (typeof input.article !== 'string' || !articleCode.test(input.article)) throw new StockError('Onbekend artikel.');
       await setArticlePhoto(input.article, decodeJpeg(input.photo, 240_000));
       return reply({ state: await loadState(user) });
+    }
+    if (input.operation === 'linkBarcode') {
+      await linkBarcode(typeof input.article === 'string' ? input.article : '', typeof input.barcode === 'string' ? input.barcode : '', user);
+      return reply({ ok: true, barcodes: await barcodeIndex() });
     }
     if (input.operation === 'new') {
       const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -439,24 +537,28 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
 
 export interface PurchaseLine { photos: number[]; id: string; article_code: string; name: string; sku: string; quantity: number; received: number; unit_cost_cents: number | null }
 export interface PurchaseOrder {
-  id: string; supplier: string; status: 'draft' | 'ordered' | 'received' | 'cancelled'; expected_on: string | null;
+  id: string; supplier: string; supplier_id: string | null; status: PurchaseOrderStatus; expected_on: string | null;
   note: string | null; created_at: string; ordered_at: string | null; received_at: string | null; lines: PurchaseLine[];
   /** The supplier's invoice number, and whether its PDF/photo is attached (0111). */
   invoice_ref: string | null; document_type: string | null;
+  /** Closed short (0139): the rest will not come. Lines keep ordered and received. */
+  closed_at: string | null; close_reason: string | null;
 }
+export type PurchaseOrderStatus = 'draft' | 'ordered' | 'received' | 'cancelled' | 'closed';
 
 export async function listPurchaseOrders(user: CrmUser): Promise<PurchaseOrder[]> {
   const { data, error } = await admin().from('kfc_purchase_orders')
-    .select('id, supplier, status, expected_on, note, created_at, ordered_at, received_at, invoice_ref, document_type, kfc_purchase_order_lines (id, article_code, quantity, received, unit_cost_cents, kfc_stock_moves(id,kfc_receipt_photos(move_id)), kfc_articles (name, sku))')
+    .select('id, supplier, supplier_id, status, expected_on, note, created_at, ordered_at, received_at, invoice_ref, document_type, closed_at, close_reason, kfc_purchase_order_lines (id, article_code, quantity, received, unit_cost_cents, kfc_stock_moves(id,kfc_receipt_photos(move_id)), kfc_articles (name, sku))')
     .order('created_at', { ascending: false }).limit(200);
   if (error) throw new StockError(`Inkooporders lezen mislukt: ${error.message}`, 500);
-  const prices = seesPrices(user);
+  const prices = seesPurchasePrices(user);
   return (data ?? []).map((row) => {
     const lines = (row.kfc_purchase_order_lines as unknown as { kfc_stock_moves: { id: number; kfc_receipt_photos: { move_id: number } | null }[]; id: string; article_code: string; quantity: number; received: number; unit_cost_cents: number | null; kfc_articles: { name: string; sku: string } | null }[]) ?? [];
     return {
-      id: row.id, supplier: row.supplier, status: row.status, expected_on: row.expected_on, note: row.note,
+      id: row.id, supplier: row.supplier, supplier_id: row.supplier_id ?? null, status: row.status, expected_on: row.expected_on, note: row.note,
       created_at: row.created_at, ordered_at: row.ordered_at, received_at: row.received_at,
       invoice_ref: row.invoice_ref ?? null, document_type: row.document_type ?? null,
+      closed_at: row.closed_at ?? null, close_reason: row.close_reason ?? null,
       lines: lines.map((line) => ({
         photos: line.kfc_stock_moves.filter(move => move.kfc_receipt_photos?.move_id).map(move => move.id), id: line.id, article_code: line.article_code, name: line.kfc_articles?.name ?? line.article_code, sku: line.kfc_articles?.sku ?? '',
         quantity: line.quantity, received: line.received, unit_cost_cents: prices ? line.unit_cost_cents : null,
@@ -465,7 +567,7 @@ export async function listPurchaseOrders(user: CrmUser): Promise<PurchaseOrder[]
   });
 }
 
-export interface NewPurchaseOrder { supplier: string; expected_on?: string | null; note?: string | null; invoice_ref?: string | null; lines: { article: string; quantity: number; unit_cost_cents?: number | null }[] }
+export interface NewPurchaseOrder { supplier: string; supplier_id?: string | null; expected_on?: string | null; note?: string | null; invoice_ref?: string | null; lines: { article: string; quantity: number; unit_cost_cents?: number | null }[] }
 
 const cleanInvoiceRef = (value: string | null | undefined) => {
   const ref = (value ?? '').trim();
@@ -473,10 +575,32 @@ const cleanInvoiceRef = (value: string | null | undefined) => {
   return ref || null;
 };
 
+/**
+ * The supplier account for an order (0130): the picked supplier_id, or, for an
+ * old caller that still sends a name, the supplier with that name (created
+ * when new). The name on the order is the account's name at the time.
+ */
+async function orderSupplier(input: NewPurchaseOrder, user: CrmUser): Promise<{ id: string; name: string }> {
+  const db = admin();
+  if (input.supplier_id) {
+    const { data } = await db.from('kfc_suppliers').select('id, name, active').eq('id', input.supplier_id).maybeSingle();
+    if (!data) throw new StockError('Leverancier niet gevonden.', 404);
+    if (!data.active) throw new StockError('Deze leverancier staat op inactief.', 409);
+    return { id: data.id, name: data.name };
+  }
+  const name = input.supplier.trim();
+  if (!name || name.length > 120) throw new StockError('Kies een leverancier.');
+  const found = await db.from('kfc_suppliers').select('id, name').ilike('name', name.replace(/[\\%_]/g, (c) => '\\' + c)).limit(1);
+  if (found.data?.[0]) return found.data[0];
+  const created = await db.from('kfc_suppliers').insert({ name, created_by: user.id }).select('id, name').single();
+  if (created.error) throw new StockError(`Leverancier aanmaken mislukt: ${created.error.message}`, 500);
+  return created.data;
+}
+
 /** A draft purchase order. `article` may be the code (KFC-1-…) or the SKU. */
 export async function createPurchaseOrder(input: NewPurchaseOrder, user: CrmUser): Promise<string> {
-  const supplier = input.supplier.trim();
-  if (!supplier || supplier.length > 120) throw new StockError('Vul de leverancier in.');
+  const account = await orderSupplier(input, user);
+  const supplier = account.name;
   if (input.expected_on && !/^\d{4}-\d{2}-\d{2}$/.test(input.expected_on)) throw new StockError('Controleer de verwachte datum.');
   if (!input.lines.length || input.lines.length > 200) throw new StockError('Tussen 1 en 200 regels per inkooporder.');
   const db = admin();
@@ -490,7 +614,7 @@ export async function createPurchaseOrder(input: NewPurchaseOrder, user: CrmUser
     lines.push({ article_code: found.data[0].code, quantity: line.quantity, unit_cost_cents: line.unit_cost_cents ?? null });
   }
   const invoice_ref = cleanInvoiceRef(input.invoice_ref);
-  const po = await db.from('kfc_purchase_orders').insert({ supplier, expected_on: input.expected_on || null, note: input.note?.trim() || null, invoice_ref, created_by: user.id }).select('id').single();
+  const po = await db.from('kfc_purchase_orders').insert({ supplier, supplier_id: account.id, expected_on: input.expected_on || null, note: input.note?.trim() || null, invoice_ref, created_by: user.id }).select('id').single();
   if (po.error) throw new StockError(`Inkooporder aanmaken mislukt: ${po.error.message}`, 500);
   const inserted = await db.from('kfc_purchase_order_lines').insert(lines.map((line) => ({ ...line, po_id: po.data.id })));
   if (inserted.error) throw new StockError(`Regels opslaan mislukt: ${inserted.error.message}`, 500);
@@ -505,6 +629,19 @@ export async function setPurchaseOrderStatus(id: string, status: 'ordered' | 'ca
   const { error } = await db.from('kfc_purchase_orders')
     .update(status === 'ordered' ? { status, ordered_at: new Date().toISOString() } : { status }).eq('id', id);
   if (error) throw new StockError(`Status wijzigen mislukt: ${error.message}`, 500);
+}
+
+/**
+ * Close an ordered purchase order short (0139): the supplier will not deliver
+ * the rest. What was received stays; the rest stops counting as incoming.
+ * Calling it again on a closed order is a quiet no-op.
+ */
+export async function closePurchaseOrder(id: string, reason: string, user: CrmUser): Promise<void> {
+  const text = reason.trim();
+  if (!text) throw new StockError(RPC_MESSAGES.KFC_PO_REASON_REQUIRED[0], 400);
+  if (text.length > 500) throw new StockError('De reden is te lang (max. 500 tekens).');
+  const { error } = await admin().rpc('kfc_close_purchase_order', { p_po: id, p_reason: text, p_user: user.id });
+  if (error) throw rpcError(error);
 }
 
 // ---------------------------------------------------------------------------
@@ -546,7 +683,7 @@ export async function assemble(input: AssemblyInput, user: CrmUser): Promise<Ass
   return (await recentAssemblies(1, data.id))[0];
 }
 
-/** Purchase price per article, for the cost preview. Office only (the caller checks seesPrices). */
+/** Purchase price per article, for the cost preview. The caller checks seesPurchasePrices. */
 export async function articleCosts(codes: string[]): Promise<Record<string, number | null>> {
   const clean = [...new Set(codes.map((c) => c.trim().toUpperCase()).filter((c) => articleCode.test(c) || c.startsWith(WORKSHOP_PREFIX)))].slice(0, 60);
   if (!clean.length) return {};
