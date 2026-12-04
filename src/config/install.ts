@@ -106,6 +106,16 @@ const KEYFORCARS_HIDDEN_API = [
   '/api/admin/ad-reviews', // whatsapp-advertenties
 ];
 
+/**
+ * The kenteken widget on the shops' own sites (public/embed/kenteken.js) calls
+ * these two. Closed for KeyForCars until EMBED_ORIGINS names those sites, so
+ * nothing new is open before the widget is set up (docs/web-sitesi-widget.md).
+ */
+const KEYFORCARS_EMBED = [
+  '/api/kenteken', // RDW lookup (per-IP rate limit; CORS via EMBED_ORIGINS)
+  '/api/leads', // enquiries from the widget land in Leads (honeypot + per-IP rate limit; CORS via EMBED_ORIGINS)
+];
+
 /** Closed only when the owner switches the workshop off (WORKSHOP above). */
 const KEYFORCARS_WORKSHOP = ['/admin/agenda', '/api/admin/workshop', '/api/agent/workshop'];
 
@@ -127,13 +137,13 @@ const under = (pathname: string, prefix: string) =>
     ? pathname.startsWith(prefix)
     : pathname === prefix || pathname.startsWith(`${prefix}/`);
 
-export type ServeOptions = { install: Install; workshop: boolean };
+export type ServeOptions = { install: Install; workshop: boolean; embed?: boolean };
 
 /**
  * The pure rule behind installServes, with the install passed in so a test
  * can evaluate both installs in one process.
  */
-export function servesPath(pathname: string, { install, workshop }: ServeOptions): boolean {
+export function servesPath(pathname: string, { install, workshop, embed = false }: ServeOptions): boolean {
   if (install !== 'keyforcars') return true;
   if (!workshop && KEYFORCARS_WORKSHOP.some((prefix) => under(pathname, prefix))) return false;
   if (pathname === '/' || pathname === '/admin') return true; // both redirect to the dashboard
@@ -148,10 +158,11 @@ export function servesPath(pathname: string, { install, workshop }: ServeOptions
       !KEYFORCARS_HIDDEN_API.some((prefix) => under(pathname, prefix))
     );
   }
+  if (embed && KEYFORCARS_EMBED.some((prefix) => under(pathname, prefix))) return true;
   return KEYFORCARS_OUTSIDE.some((prefix) => under(pathname, prefix));
 }
 
 /** True when this install serves the path; false means 404. */
 export function installServes(pathname: string): boolean {
-  return servesPath(pathname, { install: INSTALL, workshop: WORKSHOP });
+  return servesPath(pathname, { install: INSTALL, workshop: WORKSHOP, embed: Boolean(process.env.EMBED_ORIGINS?.trim()) });
 }

@@ -111,6 +111,19 @@ test('Autosleutel24 serves every path', () => {
   assert.equal(servesPath('/api/admin/workshop/settings', { install: 'autosleutel24', workshop: false }), true);
 });
 
+test('EMBED_ORIGINS opens only the two widget routes; WhatsApp stays closed', () => {
+  const KFC_EMBED = { ...KFC, embed: true };
+  for (const path of ['/api/kenteken', '/api/leads']) {
+    assert.equal(servesPath(path, KFC), false, `embed off: ${path}`);
+    assert.equal(servesPath(path, KFC_EMBED), true, `embed on: ${path}`);
+  }
+  for (const [path, served] of TABLE.filter(([p]) => p !== '/api/leads')) {
+    assert.equal(servesPath(path, KFC_EMBED), served, `embed on: ${path}`);
+  }
+  assert.equal(servesPath('/api/webhooks/whatsapp', KFC_EMBED), false);
+  assert.equal(servesPath('/api/leadsx', KFC_EMBED), false);
+});
+
 test('Prefix matching does not over-reach', () => {
   // '/admin/jobs' must not hide a screen that only starts with the same letters.
   assert.equal(servesPath('/admin/jobsx', KFC), true);

@@ -7,6 +7,7 @@ import { toE164NL } from '@/lib/phone';
 import { sendOpenAiEvent } from '@/lib/openaiAds';
 import { leadToken } from '@/lib/leadToken';
 import { recordFormSubmission } from '@/lib/inbox/form';
+import { withEmbedCors, embedPreflight } from '@/lib/embedCors';
 
 /**
  * Lead capture.
@@ -49,7 +50,7 @@ function clean(value: unknown, max: number): string | null {
 }
 
 
-export async function POST(request: Request) {
+async function submit(request: Request): Promise<Response> {
   try {
     // Order matters: reject bots and malformed input before touching any
     // infrastructure, so a spam flood never reaches the database or the
@@ -290,4 +291,13 @@ export async function POST(request: Request) {
     console.error('Error in /api/leads route:', error);
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
+}
+
+/* Also posted to from the embed widget on a customer's own site (src/lib/embedCors.ts). */
+export async function POST(request: Request) {
+  return withEmbedCors(request, await submit(request));
+}
+
+export function OPTIONS(request: Request) {
+  return embedPreflight(request, 'POST');
 }

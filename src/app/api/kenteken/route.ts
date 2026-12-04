@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { rateLimit, getClientIp, tooManyRequests } from '@/lib/rateLimit';
+import { withEmbedCors, embedPreflight } from '@/lib/embedCors';
 
 /**
  * RDW licence-plate lookup proxy.
@@ -15,7 +16,7 @@ const RATE_LIMIT = 30; // lookups
 const RATE_WINDOW = 3600; // per hour, per IP
 const RDW_TIMEOUT_MS = 5000;
 
-export async function GET(request: Request) {
+async function lookup(request: Request): Promise<Response> {
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
 
@@ -111,4 +112,13 @@ export async function GET(request: Request) {
       { status: timedOut ? 504 : 502 }
     );
   }
+}
+
+/* Also called from the embed widget on a customer's own site (src/lib/embedCors.ts). */
+export async function GET(request: Request) {
+  return withEmbedCors(request, await lookup(request));
+}
+
+export function OPTIONS(request: Request) {
+  return embedPreflight(request, 'GET');
 }
