@@ -11,6 +11,7 @@ import { WAREHOUSE } from '@/config/install';
 import { requireWarehouseUser, seesPrices } from '@/lib/crmSession';
 import { fetchAll } from '@/lib/kfcOrders';
 import type { Position } from '@/lib/kfcInventory';
+import { binLabel } from '@/lib/kfcBinAddress';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 
@@ -27,7 +28,7 @@ const conditionStyle = {
   used: 'bg-sky-500/10 text-sky-900 dark:text-sky-200',
 };
 function locationLabel(location: Level['kfc_locations']) {
-  return location.technicians ? 'Servicebus · ' + location.technicians.name : [location.warehouse, location.shelf, location.box].join(' / ');
+  return location.technicians ? 'Servicebus · ' + location.technicians.name : [location.warehouse, binLabel(location.shelf, location.box)].join(' / ');
 }
 
 const conditions = { new: 'Nieuw', opened: 'Geopend', used: 'Gebruikt' } as const;

@@ -183,7 +183,29 @@ export async function upsertOrder(shop: WooShop, order: WooOrder, options: { for
   }
   await syncRefunds(shop, order, orderId);
   await linkCustomer(orderId);
+  if (order.status === 'completed') await settleCompleted(orderId);
   return existing.data ? 'updated' : 'inserted';
+}
+
+/**
+ * 0156: an order the shop completed itself (not shipped from the CRM) leaves the
+ * stock here. Never fails the import: before 0156 is applied the function does
+ * not exist, and whatever is missed the nightly settleCompletedOrders picks up.
+ */
+async function settleCompleted(orderId: string): Promise<void> {
+  try {
+    const { error } = await createSupabaseAdminClient().rpc('kfc_settle_completed_order', { p_order: orderId });
+    if (error) console.warn(`[kfc-woo] completed order ${orderId} not settled: ${error.message}`);
+  } catch (cause) {
+    console.warn(`[kfc-woo] completed order ${orderId} not settled: ${(cause as Error).message}`);
+  }
+}
+
+/** Nightly: every shop-completed order that still has a line in stock (0156). Oldest first, one bad order does not stop the rest. */
+export async function settleCompletedOrders(limit = 200): Promise<Record<string, unknown>> {
+  const { data, error } = await createSupabaseAdminClient().rpc('kfc_settle_completed_orders', { p_limit: limit });
+  if (error) return { error: error.message };
+  return (data ?? {}) as Record<string, unknown>;
 }
 
 /**

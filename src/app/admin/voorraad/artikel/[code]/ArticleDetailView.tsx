@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BarChart } from '@/app/admin/_ui/charts';
 import { ARTICLE_STATUSES, CHANNELS, STOCK_STATES, count, euro, formatCell, labelOf, reasonLabel } from '@/lib/kfcReportColumns';
 import type { ArticleDetail } from '@/lib/kfcInventoryReports';
+import { overviewLocation } from '@/lib/kfcBinAddress';
 import { usePreviewLanguage } from '../../../PreviewLanguage';
 
 const STATE_TONE: Record<string, string> = {
@@ -70,7 +71,7 @@ export default function ArticleDetailView({ detail, office }: { detail: ArticleD
             <div><dt className="inline">EAN </dt><dd className="text-foreground inline">{a.ean?.length ? a.ean.join(', ') : '—'}</dd></div>
             <div><dt className="inline">{L('Categorie', 'Category')} </dt><dd className="text-foreground inline">{a.category || '—'}</dd></div>
             <div><dt className="inline">{L('Leverancier', 'Supplier')} </dt><dd className="text-foreground inline">{a.last_supplier ?? '—'}{a.supplier_ref ? ` · ${a.supplier_ref}` : ''}</dd></div>
-            <div><dt className="inline">{L('Locaties', 'Locations')} </dt><dd className="text-foreground inline">{a.locations?.length ? a.locations.join(', ') : '—'}</dd></div>
+            <div><dt className="inline">{L('Locaties', 'Locations')} </dt><dd className="text-foreground inline">{a.locations?.length ? a.locations.map(overviewLocation).join(', ') : '—'}</dd></div>
           </dl>
         </div>
         <div className="flex flex-wrap gap-2 print:hidden">

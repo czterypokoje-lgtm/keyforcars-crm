@@ -8,6 +8,8 @@ import { usePreviewLanguage } from '../PreviewLanguage';
 import { Donut, RankedBars, chart } from '../_ui/charts';
 import StockHelp from './StockHelp';
 import { inventoryHref } from './inventoryViews';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binAddress, binLabel } from '@/lib/kfcBinAddress';
 
 const shortDate = (date: string) => date.split('-').reverse().join('-');
 const reportViews = [
@@ -46,7 +48,7 @@ export default function StockReports({ state, catalog, demo, view: section }: { 
     if (journalOperation && move.operation !== journalOperation) return false;
     if (!needle) return true;
     const article = articles.get(move.article);
-    return [article?.sku, article?.name, move.id, move.invoiceId, move.note, move.shelf, move.box]
+    return [article?.sku, article?.name, move.id, move.invoiceId, move.note, move.shelf, move.box, binLabel(move.shelf, move.box, ' ')]
       .some(value => value?.toLowerCase().includes(needle));
   }) : [];
   const money = new Intl.NumberFormat(english ? 'en-GB' : 'nl-NL', { style: 'currency', currency: 'EUR' });
@@ -75,7 +77,8 @@ export default function StockReports({ state, catalog, demo, view: section }: { 
       <div className={styles.moveBody}>
         <small>{t(moveLabel(move.operation))} · {article?.sku || move.article}</small>
         <strong>{article?.sku ? <Link prefetch={false} href={`/admin/voorraad/p?q=${encodeURIComponent(article.sku)}${demo ? '&demo=1' : ''}`}>{article.name}</Link> : move.article}</strong>
-        <span className={styles.moveLocation}>{move.shelf ? <><span>{t('Rallocatie')} <b>{move.shelf}</b></span><span>{t('Bak')} <b>{move.box}</b></span></> : t('Locatie niet opgegeven')}</span>
+        <span className={styles.moveLocation}>{!move.shelf ? t('Locatie niet opgegeven') : IS_KEYFORCARS ? <span>{t('Locatie')} <b>{binAddress(move.shelf, move.box)}</b></span>
+          : <><span>{t('Rallocatie')} <b>{move.shelf}</b></span><span>{t('Bak')} <b>{move.box}</b></span></>}</span>
         {move.note && <span>{move.note}</span>}
         {move.amountCents !== undefined && <span>{t('Bedrag')} {money.format(move.amountCents / 100)}</span>}
         {move.photo && <a href={`/api/admin/voorraad-local?movement=${move.id}${demo ? '&demo=1' : ''}`} target="_blank" rel="noreferrer"><Camera size={14} aria-hidden="true" /> {t('Bewijsfoto')}</a>}

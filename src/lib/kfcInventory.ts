@@ -6,6 +6,7 @@ import { getCrmUser, seesPurchasePrices, type CrmUser } from '@/lib/crmSession';
 import type { StockArticle, StockBatch, StockBin, StockMove, StockState } from '@/lib/keyforcarsStock';
 import catalog from '@/data/keyforcars-stock.json';
 import { ARTICLE_CODE, WORKSHOP_PREFIX } from '@/lib/stockCatalog';
+import { binAddress, binLabel, compareBinAddress, parseBinAddress } from '@/lib/kfcBinAddress';
 
 /*
  * The KeyForCars stock ledger (migration 0090) behind the existing stock UI.
@@ -52,6 +53,10 @@ const RPC_MESSAGES: Record<string, [string, number]> = {
   KFC_PO_NOT_FOUND: ['Inkooporder niet gevonden.', 404],
   KFC_PO_CLOSED: ['Deze inkooporder is afgesloten; er kan niets meer op ontvangen worden.', 409],
   KFC_PO_CANCELLED: ['Deze inkooporder is geannuleerd; er kan niets op ontvangen worden.', 409],
+  // Drawer addresses (0153).
+  KFC_SEVERAL_LOCATIONS: ['Dit artikel ligt op meerdere locaties met voorraad. Niets gewijzigd; boek het zelf over als het naar één lade moet.', 409],
+  KFC_QUARANTINE_TARGET: ['Dit adres is geen gewone lade (quarantaine of bus). Kies een ander adres.', 400],
+  KFC_BAD_ADDRESS: ['Ongeldig adres. Gebruik kast-rij-kolom, bijvoorbeeld A-07-3.', 400],
   // Raised by other migrations; listed here so their errors read well everywhere.
   KFC_NOT_PICKED: ['Nog niet alles is gepickt. Pick eerst alle regels.', 409],
   KFC_PERIOD_LOCKED: ['Deze periode is afgesloten. Boek op een latere datum of laat de eigenaar de periode heropenen.', 409],
@@ -337,6 +342,99 @@ export async function bulkCount(batchId: string, photos: string[], lines: { arti
   return data as number;
 }
 
+// ---------------------------------------------------------------------------
+// Drawer addresses (0153): "Adressen toewijzen". A-07-3 is shelf 'A', box '07-3'
+// (src/lib/kfcBinAddress.ts); kfc_assign_bin moves what the article has to that
+// drawer and leaves it with one address.
+// ---------------------------------------------------------------------------
+
+export interface BinAssignRow {
+  sku: string; address: string; article: string | null; name: string;
+  /** Where the article lies now: address and quantity per shelf level. */
+  current: { address: string; quantity: number }[];
+  problem: string; saved?: boolean; moved?: number;
+}
+
+const ASSIGN_SKU = /^[^\t\r\n"\\,()%*]{1,80}$/;
+
+/**
+ * One line per drawer: a SKU (or article code) and an address. Every line is
+ * resolved to exactly one article and checked; with `key` the good lines are
+ * saved, each in its own transaction, and a line that fails says why. Without
+ * it nothing is written: that is the preview. A retry with the same key books
+ * nothing twice.
+ */
+export async function assignBins(lines: { sku: string; address: string }[], key: string | null, user: CrmUser): Promise<BinAssignRow[]> {
+  if (!lines.length || lines.length > 500) throw new StockError('Tussen 1 en 500 regels per keer.');
+  const db = admin();
+  const wanted = lines.map((line) => ({ sku: line.sku.trim().toUpperCase(), typed: line.sku.trim(), address: line.address.trim().toUpperCase() }));
+  const names = [...new Set(wanted.flatMap((line) => [line.sku, line.typed]).filter((sku) => ASSIGN_SKU.test(sku)))];
+  const found = new Map<string, { code: string; name: string; sku: string | null }>();
+  for (let from = 0; from < names.length; from += 200) {
+    const chunk = names.slice(from, from + 200);
+    const [bySku, byCode] = await Promise.all([
+      db.from('kfc_articles').select('code, name, sku').in('sku', chunk),
+      db.from('kfc_articles').select('code, name, sku').in('code', chunk),
+    ]);
+    if (bySku.error || byCode.error) throw new StockError('Artikelen zoeken mislukt.', 500);
+    for (const row of [...bySku.data, ...byCode.data]) found.set(row.code, row);
+  }
+  const codesOf = new Map<string, string[]>();
+  for (const row of found.values()) {
+    for (const name of new Set([row.code, (row.sku ?? '').toUpperCase()])) if (name) codesOf.set(name, [...(codesOf.get(name) ?? []), row.code]);
+  }
+  type Level = { article_code: string; quantity: number; kfc_locations: { warehouse: string; shelf: string; box: string; kind: string; technician_id: string | null } | null };
+  const codes = [...found.keys()];
+  const current = new Map<string, { address: string; quantity: number }[]>();
+  for (let from = 0; from < codes.length; from += 200) {
+    const levels = await fetchAll<Level>((a, b) => db.from('kfc_stock_levels')
+      .select('article_code, quantity, kfc_locations!inner (warehouse, shelf, box, kind, technician_id)')
+      .in('article_code', codes.slice(from, from + 200)).order('article_code').order('location_id').range(a, b) as unknown as PromiseLike<{ data: Level[] | null; error: { message: string } | null }>);
+    for (const level of levels) {
+      const loc = level.kfc_locations;
+      if (!loc || loc.warehouse !== 'main' || loc.kind !== 'shelf' || loc.technician_id) continue;
+      current.set(level.article_code, [...(current.get(level.article_code) ?? []), { address: binAddress(loc.shelf, loc.box), quantity: level.quantity }]);
+    }
+  }
+  for (const list of current.values()) list.sort((a, b) => b.quantity - a.quantity || compareBinAddress(a.address, b.address));
+  const noShelf = new Set([...(await locations()).values()].filter((loc) => loc.kind !== 'shelf').map((loc) => binAddress(loc.shelf, loc.box)));
+
+  const seen = new Set<string>();
+  const rows = wanted.map((line): BinAssignRow & { shelf: string; box: string } => {
+    const target = parseBinAddress(line.address);
+    const matches = ASSIGN_SKU.test(line.sku) ? codesOf.get(line.sku) ?? [] : [];
+    const article = matches.length === 1 ? found.get(matches[0])! : null;
+    const here = article ? current.get(article.code) ?? [] : [];
+    const row = { sku: line.sku, address: line.address, article: article?.code ?? null, name: article?.name ?? '', current: here, shelf: target?.shelf ?? '', box: target?.box ?? '' };
+    const problem = !line.sku || !line.address ? 'Gebruik SKU;ADRES, bijvoorbeeld BMRC14;A-07-3.'
+      : !target ? RPC_MESSAGES.KFC_BAD_ADDRESS[0]
+      : matches.length > 1 ? 'Meerdere artikelen met deze SKU. Gebruik de artikelcode.'
+      : !article ? 'Onbekende SKU of artikelcode.'
+      : seen.has(article.code) ? 'Dit artikel staat al eerder in de lijst.'
+      : noShelf.has(line.address) ? RPC_MESSAGES.KFC_QUARANTINE_TARGET[0]
+      : here.filter((level) => level.quantity !== 0).length > 1 ? RPC_MESSAGES.KFC_SEVERAL_LOCATIONS[0]
+      : '';
+    if (article && target) seen.add(article.code);
+    return { ...row, problem };
+  });
+
+  if (key) {
+    // A few at a time: every line is its own transaction on its own article.
+    const todo = rows.filter((row) => !row.problem);
+    let next = 0;
+    const worker = async () => {
+      while (next < todo.length) {
+        const row = todo[next++];
+        const { data, error } = await db.rpc('kfc_assign_bin', { p_article: row.article, p_shelf: row.shelf, p_box: row.box, p_key: `assign-${key}-${row.article}`, p_created_by: user.id });
+        if (error) row.problem = error.code === '42883' || error.code === 'PGRST202' ? 'Adressen toewijzen werkt nog niet. Voer supabase/migrations/0153_kfc_assign_bin.sql uit.' : rpcError(error).message;
+        else { row.saved = true; row.moved = data as number; }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  }
+  return rows.map(({ shelf, box, ...row }) => { void shelf; void box; return row; });
+}
+
 /** A workshop article made on the spot (no shop listing): KFC-3-<n>. */
 /** An article whose code, SKU or EAN is exactly this scan, or null. Case-insensitive for code and SKU. */
 export async function findArticlesByScan(scan: string) {
@@ -489,7 +587,7 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
           throw new StockError(`Controleer artikel, locatie en aantal bij ${String(article).slice(0, 40)}.`);
         }
         const key = `${article}/${shelf}/${box}`;
-        if (seen.has(key)) throw new StockError(`Dubbele regel voor ${article} op ${shelf} · ${box}.`);
+        if (seen.has(key)) throw new StockError(`Dubbele regel voor ${article} op ${binLabel(shelf, box, ' · ')}.`);
         seen.add(key);
         return { article, shelf, box, quantity };
       });
@@ -671,7 +769,7 @@ export async function assemble(input: AssemblyInput, user: CrmUser): Promise<Ass
     if (!Number.isSafeInteger(part.quantity) || part.quantity < 1 || part.quantity > 10_000) throw new StockError('Controleer de aantallen van de onderdelen.');
     if (!binCode.test(part.shelf) || !binCode.test(part.box)) throw new StockError(`Controleer de locatie van ${article}.`);
     const location = await locationId(part.shelf, part.box, false);
-    if (!location || !(await levelExists(article, location))) throw new StockError(`${article} ligt niet op ${part.shelf} / ${part.box}. Tel deze locatie eerst.`, 409);
+    if (!location || !(await levelExists(article, location))) throw new StockError(`${article} ligt niet op ${binLabel(part.shelf, part.box)}. Tel deze locatie eerst.`, 409);
     parts.push({ article, location, quantity: part.quantity });
   }
   const outputLocation = await locationId(input.shelf, input.box, true);

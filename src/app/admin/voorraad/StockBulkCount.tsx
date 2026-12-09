@@ -5,6 +5,8 @@ import { Images, Save, TriangleAlert, X } from 'lucide-react';
 import type { StockArticle, StockState } from '@/lib/keyforcarsStock';
 import { aggregate, articleIndex, defaultBin, tallyPhoto, type PhotoTally } from '@/lib/stockBulkCount';
 import { uuid } from '@/lib/sha256';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binLabel } from '@/lib/kfcBinAddress';
 import { usePreviewLanguage } from '../PreviewLanguage';
 import styles from './keyforcars.module.css';
 
@@ -184,8 +186,8 @@ export default function StockBulkCount({ state, articles, barcodes, demo, onClos
         </details>}
 
         {lines.some((line) => !line.bins.length) && <div className={styles.archiveControls}>
-          <label>{t('Rallocatie voor nieuwe artikelen')}<input value={fallback.shelf} placeholder="A-03-02" onChange={(event) => setFallback({ ...fallback, shelf: code(event.target.value) })} /></label>
-          <label>{t('Bakcode')}<input value={fallback.box} placeholder="B000145" onChange={(event) => setFallback({ ...fallback, box: code(event.target.value) })} /></label>
+          <label>{t('Rallocatie voor nieuwe artikelen')}<input value={fallback.shelf} placeholder={IS_KEYFORCARS ? 'A' : 'A-03-02'} onChange={(event) => setFallback({ ...fallback, shelf: code(event.target.value) })} /></label>
+          <label>{t('Bakcode')}<input value={fallback.box} placeholder={IS_KEYFORCARS ? '07-3' : 'B000145'} onChange={(event) => setFallback({ ...fallback, box: code(event.target.value) })} /></label>
         </div>}
 
         {lines.length ? <div className={styles.bulkTableWrap}><table className={styles.bulkTable}>
@@ -201,9 +203,9 @@ export default function StockBulkCount({ state, articles, barcodes, demo, onClos
               <td>{line.bins.length > 1
                 ? <select value={line.chosen} aria-label={`${t('Locatie')} ${article?.sku || line.article}`} onChange={(event) => edit(line.article, { bin: event.target.value })}>
                     <option value="">{t('Kies…')}</option>
-                    {line.bins.map((bin) => <option key={binKey(bin.shelf, bin.box)} value={binKey(bin.shelf, bin.box)}>{bin.shelf} · {bin.box}</option>)}
+                    {line.bins.map((bin) => <option key={binKey(bin.shelf, bin.box)} value={binKey(bin.shelf, bin.box)}>{binLabel(bin.shelf, bin.box, ' · ')}</option>)}
                   </select>
-                : line.location ? `${line.location.shelf} · ${line.location.box}` : <span className={styles.low}>{t('Locatie nodig')}</span>}</td>
+                : line.location ? binLabel(line.location.shelf, line.location.box, ' · ') : <span className={styles.low}>{t('Locatie nodig')}</span>}</td>
               <td>{line.system ?? '—'}</td>
               <td className={difference ? (difference < 0 ? styles.bulkMinus : styles.bulkPlus) : ''}>{difference === null ? t('nieuw') : `${difference > 0 ? '+' : ''}${difference}`}</td>
               <td><input type="checkbox" checked={line.include} aria-label={`${t('Boeken')} ${article?.sku || line.article}`} onChange={(event) => edit(line.article, { include: event.target.checked })} /></td>

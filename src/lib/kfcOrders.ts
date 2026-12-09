@@ -6,6 +6,8 @@ import { pushCompleted, isWooShop, wooConfigured, WOO_SHOPS, type WooShop } from
 import { OWN_SHOP, pushOwnShipped } from '@/lib/kfcOwnShop';
 import type { CrmUser } from '@/lib/crmSession';
 import { sampleOrders, type SampleOrder, type OrderStatus } from '@/lib/kfcSampleOrders';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binAddress, compareBinAddress } from '@/lib/kfcBinAddress';
 
 /*
  * Shop orders for the screens: the list, the detail, the pick list, and the
@@ -15,7 +17,7 @@ import { sampleOrders, type SampleOrder, type OrderStatus } from '@/lib/kfcSampl
 
 export type LineState = 'open' | 'short' | 'reserved' | 'picked' | 'shipped' | 'cancelled';
 export type Fulfilment = 'open' | 'picked' | 'shipped' | 'cancelled' | 'external';
-export interface ShopLine { id: string; sku: string; article_code: string | null; name: string; quantity: number; reserved: number; picked: number; state: LineState; unit_incl_cents: number | null; shelf?: string | null; box?: string | null; available?: number; incoming?: number }
+export interface ShopLine { id: string; sku: string; article_code: string | null; name: string; quantity: number; reserved: number; picked: number; state: LineState; unit_incl_cents: number | null; shelf?: string | null; box?: string | null; /** Other shelves that hold this article too (the pick board shows +n). */ more_locations?: number; available?: number; incoming?: number }
 export interface ShopOrder {
   id: string; shop: string; woo_order_id: number; number: string; status: string; fulfilment: Fulfilment;
   created_at: string; paid_at: string | null; shipped_at: string | null; shop_completed_at: string | null; country: string | null;
@@ -111,7 +113,7 @@ export async function getShopOrder(id: string): Promise<ShopOrder | null> {
   if (failure) throw new StockError(`Bestelling lezen mislukt: ${failure.message}`, 500);
   if (!row) return null;
   const order = toOrder(row as Record<string, unknown>);
-  await decorate(order.lines);
+  await decorate([order]);
   return order;
 }
 
@@ -137,29 +139,40 @@ export async function getShopOrdersByIds(ids: string[]): Promise<ShopOrder[]> {
   if (error) throw new StockError(`Bestellingen lezen mislukt: ${error.message}`, 500);
   const byId = new Map((data ?? []).map((row) => [String((row as { id: string }).id), toOrder(row)]));
   const orders = ids.map((id) => byId.get(id)).filter((o): o is ShopOrder => !!o);
-  await decorate(orders.flatMap((o) => o.lines));
+  await decorate(orders);
   return orders;
 }
 
-async function decorate(lines: ShopLine[]) {
+/** Per line: the shelf to pick from (the one with the most stock) and the article's availability. */
+async function decorate(orders: ShopOrder[]) {
+  const lines = orders.flatMap((o) => o.lines);
   const codes = [...new Set(lines.map((l) => l.article_code).filter((c): c is string => !!c))];
   if (!codes.length) return;
   const [levels, positions] = await Promise.all([
     db().from('kfc_stock_levels').select('article_code, quantity, kfc_locations!inner (shelf, box, kind)').in('article_code', codes).is('kfc_locations.technician_id', null).order('quantity', { ascending: false }),
     db().from('kfc_webshop_position').select('article_code, available, incoming').in('article_code', codes),
   ]);
-  const shelfOf = new Map<string, { shelf: string; box: string }>();
+  const shelfOf = new Map<string, { shelf: string; box: string; more: number }>();
   for (const row of levels.data ?? []) {
     const loc = row.kfc_locations as unknown as { shelf: string; box: string; kind: string } | null;
-    if (loc?.kind === 'shelf' && !shelfOf.has(row.article_code)) shelfOf.set(row.article_code, loc);
+    if (loc?.kind !== 'shelf') continue;
+    const first = shelfOf.get(row.article_code);
+    if (!first) shelfOf.set(row.article_code, { shelf: loc.shelf, box: loc.box, more: 0 });
+    else if (row.quantity > 0) first.more += 1;
   }
   const pos = new Map((positions.data ?? []).map((p) => [p.article_code, p]));
   for (const line of lines) {
     if (!line.article_code) continue;
     line.shelf = shelfOf.get(line.article_code)?.shelf ?? null;
     line.box = shelfOf.get(line.article_code)?.box ?? null;
+    line.more_locations = shelfOf.get(line.article_code)?.more ?? 0;
     line.available = pos.get(line.article_code)?.available ?? 0;
     line.incoming = pos.get(line.article_code)?.incoming ?? 0;
+  }
+  // KeyForCars: in drawer order (A-01-1, A-01-2, …), so the picker walks the cabinet once; lines without an address last.
+  if (IS_KEYFORCARS) {
+    const address = (line: ShopLine) => binAddress(line.shelf, line.box);
+    for (const order of orders) order.lines.sort((a, b) => Number(!address(a)) - Number(!address(b)) || compareBinAddress(address(a), address(b)));
   }
 }
 
@@ -170,7 +183,7 @@ export async function pickList(sampleOnly = false): Promise<ShopOrder[]> {
   const { data, error } = await (sampleOnly ? query.eq('raw->>source', 'sample') : query);
   if (error) throw new StockError(`Picklijst lezen mislukt: ${error.message}`, 500);
   const orders = (data ?? []).map(toOrder);
-  await decorate(orders.flatMap((o) => o.lines));
+  await decorate(orders);
   return orders;
 }
 

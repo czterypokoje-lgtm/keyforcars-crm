@@ -1,6 +1,8 @@
 import type { StockArticle, StockBin } from '@/lib/keyforcarsStock';
 import { QRCodeSVG } from 'qrcode.react';
 import { ean13Modules, ean13Valid } from '@/lib/ean13';
+import { IS_KEYFORCARS } from '@/config/install';
+import { binAddress } from '@/lib/kfcBinAddress';
 import styles from './keyforcars.module.css';
 import { usePreviewLanguage } from '../PreviewLanguage';
 
@@ -75,7 +77,8 @@ export default function StockLabel({ article, bin, code = article.id }: { articl
         <div>
           <span className={styles.labelSku}>{article.sku || article.id}</span>
           <strong>{article.name}</strong>
-          <div>{t('Bak')} {bin?.box || '—'} · {t('Locatie')} {bin?.shelf || '—'}</div>
+          {IS_KEYFORCARS ? <div>{t('Locatie')} {binAddress(bin?.shelf, bin?.box) || '—'}</div>
+            : <div>{t('Bak')} {bin?.box || '—'} · {t('Locatie')} {bin?.shelf || '—'}</div>}
         </div>
       </div>
       <div className={styles.labelCodes}>

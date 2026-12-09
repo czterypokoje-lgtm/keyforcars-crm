@@ -11,6 +11,7 @@ import ShelfLabel, { LABEL_SIZES, type LabelSize } from '../ShelfLabel';
 import type { ProductProfileData } from '@/lib/productProfiles';
 import shelfStyles from '../keyforcars.module.css';
 import { usePreviewLanguage } from '../../PreviewLanguage';
+import { binLabel } from '@/lib/kfcBinAddress';
 import '../stockPrint.css';
 
 export interface LabelArticle { code: string; name: string; sku: string; price: number | null; location: string; photo?: string | null; number?: string | null; profile?: ProductProfileData | null; sources?: { shop: string; url: string }[] }
@@ -37,6 +38,8 @@ function readChoice(): Choice {
 }
 const noSubscribe = () => () => {};
 const code39Safe = (value: string) => /^[A-Z0-9 .$/+%-]+$/.test(value);
+/** The page hands a location over as 'shelf/box'; KeyForCars reads it as one address (A-07-3). */
+const place = (location: string) => { const [shelf = '', box = ''] = location.split('/'); return binLabel(shelf, box, '/'); };
 
 /**
  * Shelf and price labels for selected articles: Code 39 of the SKU (the code
@@ -80,7 +83,7 @@ export default function LabelPrint({ articles, missing = [], showPrice }: { arti
           <strong style={{ fontSize: '9.5pt', lineHeight: 1.15, maxHeight: '3.45em', overflow: 'hidden' }}>{label.name}</strong>
           <div>
             <div style={{ fontSize: '17pt', fontWeight: 800, letterSpacing: '0.02em', lineHeight: 1.1 }}>{label.sku || label.code}</div>
-            {label.location && <div style={{ fontSize: '8.5pt' }}>{label.location}</div>}
+            {label.location && <div style={{ fontSize: '8.5pt' }}>{place(label.location)}</div>}
           </div>
           <LabelBarcode number={label.number} code={barcode} className="block h-[11mm] w-full" />
           {label.number && <div style={{ fontSize: '8pt', textAlign: 'center', letterSpacing: '0.08em' }}>{label.number}</div>}
@@ -100,7 +103,7 @@ export default function LabelPrint({ articles, missing = [], showPrice }: { arti
         )}
         <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, gap: '0.8mm' }}>
           <strong style={{ fontSize: '7.5pt', lineHeight: 1.1, maxHeight: '3.3em', overflow: 'hidden' }}>{label.name}</strong>
-          <span style={{ fontSize: '6.5pt' }}>{label.sku || label.code}{label.location ? ` · ${label.location}` : ''}</span>
+          <span style={{ fontSize: '6.5pt' }}>{label.sku || label.code}{label.location ? ` · ${place(label.location)}` : ''}</span>
           <LabelBarcode number={label.number} code={barcode} />
           {label.number && <span style={{ fontSize: '6pt', textAlign: 'center' }}>{label.number}</span>}
         </div>
@@ -169,7 +172,7 @@ export default function LabelPrint({ articles, missing = [], showPrice }: { arti
         {articles.map((a) => (
           <li key={a.code} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-sm">
             <span><span className="font-mono text-xs">{a.code}</span> · {a.name}</span>
-            <span className="text-muted-foreground">{a.sku}{a.location ? ` · ${a.location}` : ''}{showPrice && a.price !== null ? ` · ${euro(a.price, english)}` : ''}</span>
+            <span className="text-muted-foreground">{a.sku}{a.location ? ` · ${place(a.location)}` : ''}{showPrice && a.price !== null ? ` · ${euro(a.price, english)}` : ''}</span>
           </li>
         ))}
       </ul>
