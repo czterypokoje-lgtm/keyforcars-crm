@@ -8,7 +8,7 @@ export interface CarSpec {
   frequencies: string[];
 }
 
-const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, ''); // RDW says SKODA, we say Škoda
+export const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, ''); // RDW says SKODA, we say Škoda
 
 /**
  * Does this part fit this car?

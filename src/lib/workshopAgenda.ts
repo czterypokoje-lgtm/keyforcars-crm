@@ -29,7 +29,7 @@ export interface WorkshopAppointment {
   id: string; reference: string; calendar_id: string; service_id: string; starts_at: string; ends_at: string;
   status: AppointmentStatus; source: AppointmentSource; customer_name: string; customer_phone: string | null;
   customer_email: string | null; vehicle_make: string | null; vehicle_model: string | null; vehicle_year: number | null;
-  notes: string | null; created_at: string;
+  kenteken: string | null; notes: string | null; created_at: string;
 }
 export interface WorkshopSettings { calendars: WorkshopCalendar[]; services: WorkshopService[]; hours: WorkshopHours[]; closures: WorkshopClosure[] }
 /** An entry imported from another calendar (migration 0147). Shown in the agenda, read-only; it never takes a seat. */
@@ -138,7 +138,7 @@ export async function findService(idOrCode: string): Promise<WorkshopService | n
 
 export async function listAppointments(fromIso: string, toIso: string, calendarId?: string | null): Promise<WorkshopAppointment[]> {
   let query = db().from('kfc_workshop_appointment')
-    .select('id, reference, calendar_id, service_id, starts_at, ends_at, status, source, customer_name, customer_phone, customer_email, vehicle_make, vehicle_model, vehicle_year, notes, created_at')
+    .select('id, reference, calendar_id, service_id, starts_at, ends_at, status, source, customer_name, customer_phone, customer_email, vehicle_make, vehicle_model, vehicle_year, kenteken, notes, created_at')
     .lt('starts_at', toIso).gt('ends_at', fromIso).order('starts_at').limit(2000);
   if (calendarId) query = query.eq('calendar_id', calendarId);
   const { data, error } = await query;

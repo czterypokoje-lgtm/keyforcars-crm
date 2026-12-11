@@ -11,6 +11,7 @@ import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes } from '@/
 import { toE164NL } from '@/lib/phone';
 import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, locale, type CalendarText } from './calendarText';
+import { AppointmentStock, linesBody, PartLines, PartsPicker, pickLine, type PickedLine } from './AppointmentParts';
 
 export const selectClass = 'border-input bg-background h-8 rounded-lg border px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50';
 
@@ -78,12 +79,15 @@ export function NewAppointmentDialog({ initial, settings, defaultCalendar, text,
   const calendars = settings.calendars.filter((c) => c.active);
   const [form, setForm] = useState({
     service_id: services[0]?.id ?? '', calendar_id: defaultCalendar, date: initial.date, time: initial.time,
-    customer_name: '', customer_phone: '', customer_email: '', vehicle_make: '', vehicle_model: '', vehicle_year: '', source: 'crm', notes: '',
+    customer_name: '', customer_phone: '', customer_email: '', kenteken: '', vehicle_make: '', vehicle_model: '', vehicle_year: '', source: 'crm', notes: '',
   });
   // One key per opened form: a double click or a retry never books twice.
   const [idempotencyKey] = useState(newKey);
+  const [lines, setLines] = useState<PickedLine[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Booked, but a part could not be held: the message stays until the user closes.
+  const [booked, setBooked] = useState(false);
   const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
   const free = useFreeTimes(form.service_id, form.date, form.calendar_id);
   const service = services.find((s) => s.id === form.service_id);
@@ -95,10 +99,15 @@ export function NewAppointmentDialog({ initial, settings, defaultCalendar, text,
     try {
       const response = await fetch('/api/admin/workshop/appointments', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, calendar_id: form.calendar_id || null, idempotency_key: idempotencyKey }),
+        body: JSON.stringify({ ...form, calendar_id: form.calendar_id || null, idempotency_key: idempotencyKey, lines: linesBody(lines) }),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) { setError(apiError(text, body, response.status)); return; }
+      if (body?.stock_failed?.length) {
+        setBooked(true);
+        setError(text.parts.notReserved(body.stock_failed.map((f: { article_code: string; error: string }) => `${f.article_code}: ${f.error}`).join('; ')));
+        return;
+      }
       onCreated(form.date);
     } catch {
       setError(text.errors.service_error);
@@ -148,6 +157,9 @@ export function NewAppointmentDialog({ initial, settings, defaultCalendar, text,
             <Field label={text.email} htmlFor="ws-email">
               <Input id="ws-email" type="email" value={form.customer_email} onChange={(e) => set('customer_email')(e.target.value)} autoComplete="off" />
             </Field>
+            <Field label={text.plate} htmlFor="ws-plate">
+              <Input id="ws-plate" className="font-mono uppercase" value={form.kenteken} onChange={(e) => set('kenteken')(e.target.value)} maxLength={10} autoComplete="off" placeholder="AB-123-C" />
+            </Field>
             <Field label={text.make} htmlFor="ws-make"><Input id="ws-make" value={form.vehicle_make} onChange={(e) => set('vehicle_make')(e.target.value)} maxLength={40} /></Field>
             <Field label={text.model} htmlFor="ws-model"><Input id="ws-model" value={form.vehicle_model} onChange={(e) => set('vehicle_model')(e.target.value)} maxLength={60} /></Field>
             <Field label={text.year} htmlFor="ws-year"><Input id="ws-year" inputMode="numeric" value={form.vehicle_year} onChange={(e) => set('vehicle_year')(e.target.value)} maxLength={4} /></Field>
@@ -160,10 +172,28 @@ export function NewAppointmentDialog({ initial, settings, defaultCalendar, text,
               <Textarea id="ws-notes" rows={2} value={form.notes} onChange={(e) => set('notes')(e.target.value)} maxLength={500} />
             </Field>
           </div>
+          <div className="grid gap-2 border-t pt-3" data-testid="new-appointment-parts">
+            <span className="text-sm font-medium">{text.parts.title}</span>
+            <p className="text-muted-foreground text-xs">{text.parts.hint}</p>
+            <PartsPicker text={text} plate={form.kenteken}
+              car={{ make: form.vehicle_make, model: form.vehicle_model, year: form.vehicle_year }}
+              onCar={(car) => setForm((f) => ({
+                ...f, kenteken: car.plate ?? f.kenteken, vehicle_make: car.make.slice(0, 40), vehicle_model: car.model.slice(0, 60),
+                vehicle_year: car.year ? String(car.year) : f.vehicle_year,
+              }))}
+              onPick={(part) => setLines((x) => [...x, pickLine(part)])} />
+            <PartLines text={text} lines={lines} onChange={setLines} />
+          </div>
           {error && <p role="alert" className="text-destructive text-sm">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>{text.cancel}</Button>
-            <Button type="submit" disabled={busy}>{busy ? text.saving : text.book}</Button>
+            {booked ? (
+              <Button type="button" onClick={() => onCreated(form.date)}>{text.close}</Button>
+            ) : (
+              <>
+                <Button type="button" variant="outline" onClick={onClose}>{text.cancel}</Button>
+                <Button type="submit" disabled={busy}>{busy ? text.saving : text.book}</Button>
+              </>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -229,12 +259,17 @@ export function AppointmentDetailDialog({ appointment: a, settings, canEdit, tex
             </Row>}
             <Row label={text.service}>{english ? service?.name_en : service?.name_nl} ({service?.duration_minutes} {text.minutes})</Row>
             <Row label={text.vehicle}>{[a.vehicle_make, a.vehicle_model, a.vehicle_year].filter(Boolean).join(' ') || '—'}</Row>
+            {a.kenteken && <Row label={text.plate}><span className="font-mono">{a.kenteken}</span></Row>}
             <Row label={text.start}>{start.day} {start.time}</Row>
             <Row label={text.end}>{end.day} {end.time}</Row>
             <Row label={text.calendar}>{calendar?.name ?? '—'}</Row>
             <Row label={text.source}>{text.sources[a.source] ?? a.source}</Row>
             {canEdit && a.notes && <Row label={text.notes}>{a.notes}</Row>}
           </dl>
+        )}
+        {mode === 'view' && canEdit && (
+          <AppointmentStock key={a.status} appointmentId={a.id} open={editable} text={text} plate={a.kenteken ?? ''}
+            car={{ make: a.vehicle_make ?? '', model: a.vehicle_model ?? '', year: a.vehicle_year ? String(a.vehicle_year) : '' }} />
         )}
 
         {mode === 'move' && (

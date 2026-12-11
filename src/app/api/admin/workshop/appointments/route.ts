@@ -4,6 +4,8 @@ import {
   isDay, isTime, isUuid, listAppointments, listExternalEvents, maskPhones, moveAppointment, setAppointmentStatus, WorkshopUnavailable,
   type AppointmentSource,
 } from '@/lib/workshopAgenda';
+import { StockError } from '@/lib/kfcInventory';
+import { cleanPlate, completeAppointment, parseLines, reserveStock, saveKenteken } from '@/lib/workshopStock';
 
 export const dynamic = 'force-dynamic';
 
@@ -80,6 +82,10 @@ export async function POST(request: Request) {
   if (!customerPhone && !customerEmail) errors.push('contact');
   if (yearGiven && !vehicleYear) errors.push('vehicle_year');
   if (!source) errors.push('source');
+  const kenteken = input.kenteken ? cleanPlate(input.kenteken) : null;
+  if (input.kenteken && !kenteken) errors.push('kenteken');
+  const lines = parseLines(input.lines);
+  if (!lines) errors.push('lines');
   const idempotencyKey = typeof input.idempotency_key === 'string' && /^[A-Za-z0-9:_.-]{8,100}$/.test(input.idempotency_key) ? input.idempotency_key : null;
   if (errors.length) return json({ error: 'Controleer de velden', code: 'invalid', fields: errors }, 400);
 
@@ -92,8 +98,12 @@ export async function POST(request: Request) {
       vehicleMake: cleanText(input.vehicle_make, 40), vehicleModel: cleanText(input.vehicle_model, 60), vehicleYear,
       notes: cleanText(input.notes, 500), idempotencyKey, actor: auth.user.id,
     });
-    if (outcome.result === 'booked' || outcome.result === 'duplicate') return json(outcome, outcome.result === 'booked' ? 201 : 200);
-    return json({ error: outcome.result, code: outcome.result }, 409);
+    if (outcome.result !== 'booked' && outcome.result !== 'duplicate') return json({ error: outcome.result, code: outcome.result }, 409);
+    // The appointment stands; a part that cannot be held is reported, and can be added again from the appointment.
+    const id = outcome.appointment_id!;
+    if (kenteken) await saveKenteken(id, kenteken);
+    const stockFailed = lines!.length ? await reserveStock(id, lines!) : [];
+    return json({ ...outcome, stock_failed: stockFailed }, outcome.result === 'booked' ? 201 : 200);
   } catch (error) {
     return unavailable(error);
   }
@@ -117,12 +127,18 @@ export async function PATCH(request: Request) {
       if (moved.result !== 'moved') return json({ error: moved.result, code: moved.result }, moved.result === 'not_found' ? 404 : 409);
       return json(moved);
     }
-    if (input.action === 'status' && ['gepland', 'bevestigd', 'afgerond', 'no_show'].includes(String(input.status))) {
+    if (input.action === 'status' && input.status === 'afgerond') {
+      // Reserved parts leave stock as a werkplaats sale in the same transaction (0165).
+      const result = await completeAppointment(id, auth.user.id);
+      return result === 'cancelled' ? json({ error: 'not_found', code: 'not_found' }, 404) : json({ result: 'updated' });
+    }
+    if (input.action === 'status' && ['gepland', 'bevestigd', 'no_show'].includes(String(input.status))) {
       const result = await setAppointmentStatus(id, input.status as 'gepland', auth.user.id);
       return result === 'not_found' ? json({ error: result, code: result }, 404) : json({ result });
     }
     return json({ error: 'Onbekende actie', code: 'invalid' }, 400);
   } catch (error) {
+    if (error instanceof StockError) return json({ error: error.message, code: 'stock' }, error.status);
     return unavailable(error);
   }
 }

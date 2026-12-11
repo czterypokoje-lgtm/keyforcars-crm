@@ -48,6 +48,15 @@ const nl = {
   } as Record<string, string>,
   statuses: { gepland: 'Gepland', bevestigd: 'Bevestigd', afgerond: 'Afgerond', geannuleerd: 'Geannuleerd', no_show: 'Niet verschenen' } as Record<string, string>,
   sources: { crm: 'CRM', telefoon: 'Telefoon', whatsapp: 'WhatsApp' } as Record<string, string>,
+  parts: {
+    title: 'Onderdelen uit voorraad', lookup: 'Zoek auto + onderdelen', byCar: 'Zoek op merk/model', search: 'Zoek artikel (code, SKU, naam)',
+    fits: 'Past', check: 'Controleren', stock: 'Vrij', cost: 'Kostprijs', price: 'Verkoopprijs incl. btw', margin: 'Marge excl. btw', qty: 'Aantal',
+    add: 'Toevoegen', remove: 'Weg', reserve: 'Reserveren', none: 'Geen onderdelen gevonden voor deze auto. Zoek op artikel.',
+    empty: 'Nog geen onderdelen.', reserved: 'Gereserveerd', used: 'Gebruikt (verkocht)',
+    hint: 'Gekozen onderdelen worden bij het opslaan gereserveerd en bij "Afgerond" van de voorraad afgeboekt als verkoop.',
+    plateNotFound: 'Kenteken niet gevonden bij de RDW.', plateInvalid: 'Kenteken lijkt niet te kloppen.', plateUnavailable: 'RDW nu niet bereikbaar; vul merk en model zelf in.',
+    notReserved: (items: string) => `Afspraak gemaakt, maar niet gereserveerd: ${items}`, total: 'Totaal',
+  },
 };
 
 const en: typeof nl = {
@@ -98,6 +107,15 @@ const en: typeof nl = {
   },
   statuses: { gepland: 'Scheduled', bevestigd: 'Confirmed', afgerond: 'Completed', geannuleerd: 'Cancelled', no_show: 'No-show' },
   sources: { crm: 'CRM', telefoon: 'Phone', whatsapp: 'WhatsApp' },
+  parts: {
+    title: 'Parts from stock', lookup: 'Find car + parts', byCar: 'Search by make/model', search: 'Search article (code, SKU, name)',
+    fits: 'Fits', check: 'Check', stock: 'Free', cost: 'Cost', price: 'Sale price incl. VAT', margin: 'Margin excl. VAT', qty: 'Qty',
+    add: 'Add', remove: 'Remove', reserve: 'Reserve', none: 'No parts found for this car. Search by article.',
+    empty: 'No parts yet.', reserved: 'Reserved', used: 'Used (sold)',
+    hint: 'Chosen parts are reserved when saved and booked out of stock as a sale on "Completed".',
+    plateNotFound: 'Plate not found at the RDW.', plateInvalid: 'The plate does not look right.', plateUnavailable: 'RDW unreachable; enter make and model yourself.',
+    notReserved: (items) => `Appointment created, but not reserved: ${items}`, total: 'Total',
+  },
 };
 
 export type CalendarText = typeof nl;
@@ -105,8 +123,9 @@ export const calendarText = (english: boolean): CalendarText => (english ? en : 
 export const locale = (english: boolean) => (english ? 'en-GB' : 'nl-NL');
 
 /** Error message for an API response body. */
-export function apiError(text: CalendarText, body: { code?: string; fields?: string[] } | null, status: number): string {
+export function apiError(text: CalendarText, body: { code?: string; fields?: string[]; error?: string } | null, status: number): string {
   if (status === 401 || status === 403) return text.errors.forbidden;
+  if (body?.code === 'stock' && body.error) return body.error;
   const base = text.errors[body?.code ?? ''] ?? text.errors.generic;
   return body?.fields?.length ? `${base} (${body.fields.map((f) => text.fields[f] ?? f).join(', ')})` : base;
 }
