@@ -24,7 +24,8 @@ export async function runReportQuery(spec: ReportSpec): Promise<ReportQueryResul
   const dataset = datasetMeta(spec.dataset);
   if (!dataset) throw new Error('Onbekende dataset.');
 
-  const { data, error } = await db().rpc('kfc_report_query', { p_spec: spec }, { get: true });
+  // GET puts args in the query string: an object would arrive as "[object Object]".
+  const { data, error } = await db().rpc('kfc_report_query', { p_spec: JSON.stringify(spec) }, { get: true });
   if (error) throw new Error(`Rapport laden mislukt: ${error.message}`);
   const result = data as { rows: Record<string, unknown>[]; truncated: boolean };
   const detail = spec.group_by.length === 0 && spec.measures.length === 0;
