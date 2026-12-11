@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Images, Save, TriangleAlert, X } from 'lucide-react';
-import type { StockArticle, StockState } from '@/lib/keyforcarsStock';
+import type { StockArticle, StockPatch, StockState } from '@/lib/keyforcarsStock';
 import { aggregate, articleIndex, defaultBin, tallyPhoto, type PhotoTally } from '@/lib/stockBulkCount';
 import { uuid } from '@/lib/sha256';
 import { IS_KEYFORCARS } from '@/config/install';
@@ -34,7 +34,8 @@ export default function StockBulkCount({ state, articles, barcodes, demo, onClos
   barcodes?: Record<string, string>;
   demo: boolean;
   onClose: () => void;
-  onSaved: (state: StockState, saved: number) => void;
+  /** What the server answered: a delta (what changed) or the whole record. */
+  onSaved: (result: StockPatch, saved: number) => void;
 }) {
   const { t, english } = usePreviewLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -129,11 +130,12 @@ export default function StockBulkCount({ state, articles, barcodes, demo, onClos
           operation: 'bulkCount', batchId,
           photos: result.photos.filter((photo) => photo.status === 'ok').map((photo) => photo.hash),
           lines: included.map((line) => ({ article: line.article, shelf: line.location!.shelf, box: line.location!.box, quantity: line.quantity })),
+          patch: 1,
         }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Opslaan is mislukt.');
-      onSaved(body.state, included.length);
+      onSaved(body as StockPatch, included.length);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Opslaan is mislukt.');
       setPhase('review');

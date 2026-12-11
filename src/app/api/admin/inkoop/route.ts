@@ -2,7 +2,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { WAREHOUSE } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { requireWarehouseUserApi, seesPrices } from '@/lib/crmSession';
-import { StockError, attachPurchaseDocument, closePurchaseOrder, createPurchaseOrder, findArticlesByScan, listPurchaseOrders, newArticle, purchaseDocument, receivePurchaseLine, setPurchaseInvoiceRef, setPurchaseOrderStatus } from '@/lib/kfcInventory';
+import { StockError, attachPurchaseDocument, closePurchaseOrder, createPurchaseOrder, findArticlesByScan, listOpenReceiptDeviations, listPurchaseOrders, newArticle, purchaseDocument, receivePurchaseLine, resolveReceiptDeviation, setPurchaseInvoiceRef, setPurchaseOrderStatus } from '@/lib/kfcInventory';
 
 export const runtime = 'nodejs';
 
@@ -31,6 +31,16 @@ export async function GET(request: Request) {
     if(error) return reply({},500);
     if(!data) return reply({},404);
     return new Response(Buffer.from(data.content.slice(2),'hex'), {headers:{'Content-Type':data.mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  }
+  // ?deviations=1: open receipt deviations (0158). Office only — the rows carry the expected quantity.
+  if (new URL(request.url).searchParams.has('deviations')) {
+    if (!seesPrices(user)) return reply({ error: 'Alleen kantoor ziet afwijkingen.' }, 403);
+    try {
+      return reply({ deviations: await listOpenReceiptDeviations(user) });
+    } catch (error) {
+      if (error instanceof StockError) return reply({ error: error.message }, error.status);
+      throw error;
+    }
   }
   const scan = new URL(request.url).searchParams.get('scan');
   if (scan !== null) {
@@ -106,8 +116,17 @@ export async function POST(request: Request) {
         if (bytes.length > 2097152 || !(mime === 'image/png' && bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a' ||
           mime === 'image/jpeg' && bytes.subarray(0,3).toString('hex') === 'ffd8ff')) return reply({error:'Gebruik een JPG- of PNG-foto.'},400);
       }
-      const move = await receivePurchaseLine(input.line, Number(input.quantity), String(input.shelf ?? '').toUpperCase(), String(input.box ?? '').toUpperCase(), input.key, user, photo, mime);
-      return reply({ ok: true, move });
+      const result = await receivePurchaseLine(input.line, Number(input.quantity), String(input.shelf ?? '').toUpperCase(), String(input.box ?? '').toUpperCase(), input.key, user, photo, mime, input.all_in === true);
+      // Blind receiving (0158): the answer says whether the office was told, never what was expected.
+      return reply({ ok: true, move: result.move, deviation: result.deviation !== null, message: result.deviation ? 'Geboekt, afwijking gemeld aan kantoor.' : 'Geboekt.' });
+    }
+    if (input.action === 'deviation') {
+      // Settle one receipt deviation (0158). Office only; the library checks again.
+      if (!seesPrices(user)) return reply({ error: 'Alleen kantoor handelt afwijkingen bij ontvangst af.' }, 403);
+      if (!Number.isSafeInteger(input.id) || input.id < 1 || !['accept', 'return', 'close_short', 'wait'].includes(input.resolution)) return reply({ error: 'Ongeldige invoer.' }, 400);
+      if (input.note != null && typeof input.note !== 'string') return reply({ error: 'Ongeldige notitie.' }, 400);
+      await resolveReceiptDeviation(input.id, input.resolution, input.note ?? null, user);
+      return reply({ ok: true, message: 'Afwijking afgehandeld.' });
     }
     if (input.action === 'article') {
       // Quick card from an unknown scan while drafting an order (spec S2). Opened once: same SKU/EAN returns the existing card.

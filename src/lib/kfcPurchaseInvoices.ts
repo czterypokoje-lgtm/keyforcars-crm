@@ -1,6 +1,6 @@
 import 'server-only';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
-import { StockError } from '@/lib/kfcInventory';
+import { INVOICE_ORDER_NOTE, StockError, orderForPurchaseInvoice } from '@/lib/kfcInventory';
 import { fetchAll } from '@/lib/kfcOrders';
 import type { CrmUser } from '@/lib/crmSession';
 import type { ChargeBasis } from '@/lib/landedCost';
@@ -88,6 +88,9 @@ export interface PurchaseInvoiceDraft {
   targets?: string[];
   lines: { kind: 'goods' | 'charge'; po_line_id?: string | null; article_code?: string | null; description?: string | null; quantity: number; line_total_cents: number }[];
 }
+
+/** A line as kfc_save_purchase_invoice takes it. */
+type SaveLine = { kind: 'goods' | 'charge'; po_line_id: string | null; article_code: string | null; description: string | null; quantity: number; line_total_cents: number };
 
 const ERRORS: Record<string, [string, number]> = {
   KFC_INVOICE_REF: ['Vul het factuurnummer van de leverancier in (max. 80 tekens).', 400],
@@ -331,7 +334,7 @@ export async function savePurchaseInvoice(input: PurchaseInvoiceDraft, user: Crm
   const targets = [...new Set(input.targets ?? [])];
   if (targets.length > 100 || targets.some((target) => !uuid.test(target) || target === input.id)) throw new StockError(ERRORS.KFC_BAD_CHARGE_INVOICE[0]);
   if (targets.length && (basis === 'none' || input.lines.some((line) => line.kind !== 'charge'))) throw new StockError(ERRORS.KFC_BAD_CHARGE_INVOICE[0]);
-  const lines = input.lines.map((line, index) => {
+  const lines: SaveLine[] = input.lines.map((line, index): SaveLine => {
     const where = `Regel ${index + 1}`;
     if (line.kind !== 'goods' && line.kind !== 'charge') throw new StockError(`${where}: onbekend soort regel.`);
     if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0 || line.quantity > 1_000_000) throw new StockError(`${where}: controleer het aantal.`);
@@ -341,13 +344,28 @@ export async function savePurchaseInvoice(input: PurchaseInvoiceDraft, user: Crm
     const description = line.description?.trim().slice(0, 200) || null;
     if (line.kind === 'charge') {
       if (!description) throw new StockError(`${where}: geef een omschrijving (bijvoorbeeld Verzendkosten).`);
-      return { kind: 'charge', description, quantity: 1, line_total_cents: line.line_total_cents };
+      return { kind: 'charge', po_line_id: null, article_code: null, description, quantity: 1, line_total_cents: line.line_total_cents };
     }
     if (line.po_line_id != null && !uuid.test(line.po_line_id)) throw new StockError(`${where}: ongeldige inkoopregel.`);
     const article = line.article_code?.trim() || null;
     if (!line.po_line_id && (!article || article.length > 80)) throw new StockError(`${where}: kies een artikel.`);
     return { kind: 'goods', po_line_id: line.po_line_id ?? null, article_code: line.po_line_id ? null : article, description, quantity: line.quantity, line_total_cents: line.line_total_cents };
   });
+
+  // Goods without an order become a receipt task for the warehouse: one purchase order for this
+  // invoice (orderForPurchaseInvoice), and these lines point at its lines. The invoice is then a
+  // normal three-way-match invoice: it never writes stock, the receipt does.
+  const adhoc = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.kind === 'goods' && !line.po_line_id);
+  let order: Awaited<ReturnType<typeof orderForPurchaseInvoice>> | null = null;
+  if (adhoc.length) {
+    order = await orderForPurchaseInvoice(input.supplier, ref, adhoc.map(({ line }) => ({
+      article_code: line.article_code!, quantity: line.quantity,
+      // The order price is in euro; the line total is as printed, in the invoice currency.
+      unit_cost_cents: Math.round(line.line_total_cents / rate / line.quantity),
+    })), user);
+    adhoc.forEach(({ index }, i) => { lines[index] = { ...lines[index], po_line_id: order!.lineIds[i], article_code: null }; });
+  }
+
   const { data, error } = await db().rpc('kfc_save_purchase_invoice', {
     p_id: input.id ?? null, p_supplier: input.supplier, p_invoice_ref: ref, p_invoice_date: input.invoice_date || null, p_due_date: input.due_date || null,
     p_total_cents: input.total_cents, p_vat_cents: input.vat_cents, p_note: input.note?.trim().slice(0, 300) || null, p_lines: lines, p_user: user.id,
@@ -355,7 +373,15 @@ export async function savePurchaseInvoice(input: PurchaseInvoiceDraft, user: Crm
     p_fx_source: currency === 'EUR' ? 'none' : input.fx_source === 'ecb' ? 'ecb' : 'manual', p_charge_basis: basis,
     p_targets: targets.length ? targets : null,
   });
-  if (error) throw invoiceError(error, 'Opslaan mislukt');
+  if (error) {
+    // The order was made for an invoice that was never saved (a duplicate number, a total that
+    // does not add up): take it off the warehouse's list again.
+    if (order?.created) await db().from('kfc_purchase_orders').update({ status: 'cancelled' }).eq('id', order.po);
+    throw invoiceError(error, 'Opslaan mislukt');
+  }
+  // Lines of the order the draft no longer bills; the invoice stopped pointing at them just now.
+  // A line another invoice still bills trips the foreign key: that line simply stays.
+  if (order?.stale.length) await db().from('kfc_purchase_order_lines').delete().eq('received', 0).in('id', order.stale);
   return data as string;
 }
 
@@ -372,6 +398,29 @@ export async function confirmPurchaseInvoice(id: string, user: CrmUser): Promise
 /** Drop a draft, or undo a confirmed invoice (a reason is required then). */
 export async function cancelPurchaseInvoice(id: string, user: CrmUser, note?: string | null): Promise<void> {
   if (!uuid.test(id)) throw new StockError('Ongeldige inkoopfactuur.');
+  const orders = await invoiceOwnOrders(id);
   const { error } = await db().rpc('kfc_cancel_purchase_invoice', { p_invoice: id, p_user: user.id, p_note: note?.trim().slice(0, 300) || null });
   if (error) throw invoiceError(error, 'Annuleren mislukt');
+  // The receipt task goes with the invoice, as long as the warehouse has not booked anything on it.
+  if (orders.length) await db().from('kfc_purchase_orders').update({ status: 'cancelled' }).in('id', orders).eq('status', 'ordered');
+}
+
+/**
+ * The purchase orders this invoice made itself (orderForPurchaseInvoice) and on which nothing has
+ * been received yet. Read before the invoice is cancelled: its lines are the way to them.
+ */
+async function invoiceOwnOrders(id: string): Promise<string[]> {
+  const lines = await db().from('kfc_purchase_invoice_lines').select('po_line_id').eq('invoice_id', id).not('po_line_id', 'is', null);
+  if (lines.error || !lines.data?.length) return [];
+  const poLines = await db().from('kfc_purchase_order_lines').select('po_id').in('id', lines.data.map((line) => line.po_line_id as string));
+  if (poLines.error || !poLines.data?.length) return [];
+  const ids = [...new Set(poLines.data.map((line) => line.po_id as string))];
+  const [orders, received] = await Promise.all([
+    db().from('kfc_purchase_orders').select('id, note').in('id', ids).eq('status', 'ordered'),
+    db().from('kfc_purchase_order_lines').select('po_id').in('po_id', ids).gt('received', 0),
+  ]);
+  if (orders.error || received.error) return [];
+  const touched = new Set((received.data ?? []).map((line) => line.po_id as string));
+  return (orders.data ?? []).filter((order) => (order.note as string | null)?.startsWith(INVOICE_ORDER_NOTE) && !touched.has(order.id as string))
+    .map((order) => order.id as string);
 }

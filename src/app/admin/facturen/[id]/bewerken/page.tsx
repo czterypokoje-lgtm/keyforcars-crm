@@ -148,7 +148,7 @@ export default async function FactuurBewerkenPage({ params }: { params: Promise<
   return (
     <>
       <PageHead
-        title={`Factuur ${invoice.invoice_number} bewerken`}
+        title={invoice.invoice_number ? `Factuur ${invoice.invoice_number} bewerken` : 'Conceptfactuur bewerken'}
         sub="Wijzigingen slaan direct op — het nummer en de status blijven hetzelfde."
       />
       {invoice.status !== 'concept' && (

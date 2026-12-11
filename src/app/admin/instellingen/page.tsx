@@ -1,6 +1,9 @@
 import { PreviewText } from '@/app/admin/PreviewLanguage';
+import { revalidatePath } from 'next/cache';
 import { requireOfficeUser } from '@/lib/crmSession';
-import { STUDIO_UI } from '@/config/install';
+import { STUDIO_UI, WAREHOUSE } from '@/config/install';
+import { CRM_PREVIEW } from '@/lib/supabase/env';
+import { blindReceiving, setBlindReceiving } from '@/lib/kfcInventory';
 import { PageHead, Card, CardHead, Notice } from '../_ui';
 import styles from './instellingen.module.css';
 import { CheckCircle2, XCircle, AlertTriangle } from 'lucide-react';
@@ -40,6 +43,44 @@ function has(name: string): boolean {
   return Boolean(process.env[name]);
 }
 
+/**
+ * Blind receiving (0158). The one setting on this page that is stored rather
+ * than read from the environment: it changes how the warehouse works today, so
+ * the office must be able to switch it without a deploy. The toggle re-checks
+ * the session itself — a server action is a plain POST endpoint.
+ */
+async function toggleBlindReceiving(formData: FormData) {
+  'use server';
+  const user = await requireOfficeUser('/admin/instellingen');
+  await setBlindReceiving(formData.get('on') === '1', user);
+  revalidatePath('/admin/instellingen');
+}
+
+function BlindReceivingCard({ on }: { on: boolean }) {
+  return (
+    <form action={toggleBlindReceiving} className="flex flex-col gap-2 rounded-lg border px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium"><PreviewText>Blind ontvangen</PreviewText></span>
+        <span className={`rounded border px-1.5 py-0.5 text-xs ${on ? '' : 'border-dashed text-muted-foreground'}`}>
+          <PreviewText>{on ? 'aan' : 'uit'}</PreviewText>
+        </span>
+      </div>
+      <p className="text-muted-foreground max-w-prose">
+        <PreviewText>
+          Het magazijn telt bij ontvangst wat er werkelijk in de doos zit, zonder het bestelde aantal te zien; een verschil
+          wordt meteen vastgelegd en komt bij Inkoop als afwijking op het scherm van kantoor.
+        </PreviewText>
+      </p>
+      <input type="hidden" name="on" value={on ? '0' : '1'} />
+      <div>
+        <button type="submit" className="border-input h-9 rounded-md border px-3 text-sm font-medium">
+          <PreviewText>{on ? 'Zet blind ontvangen uit' : 'Zet blind ontvangen aan'}</PreviewText>
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** Every var set → live; none → off; some → partial. */
 function stateOf(vars: string[]): State {
   const set = vars.filter(has).length;
@@ -49,6 +90,8 @@ function stateOf(vars: string[]): State {
 
 export default async function InstellingenPage() {
   await requireOfficeUser('/admin/instellingen');
+  // Only the warehouse installs receive goods; no table to read on the others.
+  const blind = WAREHOUSE && !CRM_PREVIEW ? await blindReceiving() : null;
 
   const mail: Integration = {
     name: 'E-mail (Resend)',
@@ -205,6 +248,8 @@ export default async function InstellingenPage() {
           </p>
         )}
 
+        {blind !== null && <BlindReceivingCard on={blind} />}
+
         <div className="grid gap-4 lg:grid-cols-2">
           {groups.map((group) => (
             <SCard key={group.title}>
@@ -259,6 +304,8 @@ export default async function InstellingenPage() {
           <PreviewText>{"Er is geen enkel kanaal ingesteld voor nieuwe leads. Een aanvraag wordt wel opgeslagen, maar niemand krijgt er bericht van."}</PreviewText>
         </Notice>
       )}
+
+      {blind !== null && <BlindReceivingCard on={blind} />}
 
       <div className={styles.groups}>
         {groups.map((group) => (

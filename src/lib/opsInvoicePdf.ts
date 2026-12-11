@@ -9,7 +9,8 @@ import { degrees, PDFDocument, rgb, StandardFonts, type PDFFont } from 'pdf-lib'
  */
 
 export interface PdfInvoice {
-  invoice_number: string;
+  /** Null while the invoice is still a concept (0154): the number is drawn on issue. */
+  invoice_number: string | null;
   issue_date: string;
   /** Stored per invoice since 0144; without it the final PDF shows issue date + 14 days. */
   due_date?: string | null;
@@ -87,8 +88,12 @@ export interface PdfOptions {
 
 export async function buildInvoicePdf(invoice: PdfInvoice, lines: PdfLine[], options: PdfOptions = {}): Promise<Uint8Array> {
   const draft = options.draft ?? true;
+  /* A creditfactuur is an invoice with every amount negated (0155) — no extra flag needed,
+     and every caller (including the e-mail route) gets the right heading for free. */
+  const credit = Number(invoice.total) < 0;
+  const kind = credit ? 'Creditfactuur' : 'Factuur';
   const pdf = await PDFDocument.create();
-  pdf.setTitle(`${draft ? 'Concept factuur' : 'Factuur'} ${invoice.invoice_number}`);
+  pdf.setTitle(`${draft ? `Concept ${kind.toLowerCase()}` : kind} ${invoice.invoice_number ?? ''}`.trimEnd());
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
@@ -129,10 +134,10 @@ export async function buildInvoicePdf(invoice: PdfInvoice, lines: PdfLine[], opt
   } else {
     put(invoice.biller_name, PAGE.margin, 13, bold);
   }
-  putRight(`Factuur ${invoice.invoice_number}`, right, 16, bold);
+  putRight(invoice.invoice_number ? `${kind} ${invoice.invoice_number}` : credit ? 'Creditfactuur' : 'Conceptfactuur', right, 16, bold);
   y -= 20;
   putRight(`Factuurdatum: ${DATE.format(new Date(invoice.issue_date))}`, right, 10, regular, DIM);
-  if (!draft) { y -= 14; putRight(`Vervaldatum: ${DATE.format(dueDate)}`, right, 10, regular, DIM); }
+  if (!draft && !credit) { y -= 14; putRight(`Vervaldatum: ${DATE.format(dueDate)}`, right, 10, regular, DIM); }
   y -= 34;
 
   const billerPlace = [invoice.biller_postcode, invoice.biller_city].filter(Boolean).join(' ');
@@ -209,7 +214,7 @@ export async function buildInvoicePdf(invoice: PdfInvoice, lines: PdfLine[], opt
   };
   total('Subtotaal', invoice.subtotal);
   total('Totaal btw', invoice.vat_total);
-  total('Totaal verschuldigd (EUR)', invoice.total, true);
+  total(credit ? 'Totaal te crediteren (EUR)' : 'Totaal verschuldigd (EUR)', invoice.total, true);
 
   if (invoice.notes) {
     for (const row of wrap(invoice.notes, regular, 9, right - PAGE.margin)) {
@@ -222,7 +227,9 @@ export async function buildInvoicePdf(invoice: PdfInvoice, lines: PdfLine[], opt
   if (!draft) {
     newPageIfNeeded(40);
     y -= 10;
-    const pay = `Gelieve te betalen voor ${DATE.format(dueDate)}${invoice.biller_iban ? ` op IBAN ${invoice.biller_iban}` : ''} t.n.v. ${invoice.biller_name}, o.v.v. ${invoice.invoice_number}.`;
+    const pay = credit
+      ? 'Dit bedrag wordt aan u terugbetaald / verrekend.'
+      : `Gelieve te betalen voor ${DATE.format(dueDate)}${invoice.biller_iban ? ` op IBAN ${invoice.biller_iban}` : ''} t.n.v. ${invoice.biller_name}${invoice.invoice_number ? `, o.v.v. ${invoice.invoice_number}` : ''}.`;
     for (const row of wrap(pay, regular, 10, right - PAGE.margin)) { put(row, PAGE.margin, 10, regular, INK); y -= 13; }
   }
 

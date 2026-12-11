@@ -84,7 +84,7 @@ function RowActions({ row, t }: { row: InvoiceRow; t: T }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={`${t('Acties voor')} ${row.invoice_number}`}
+            aria-label={`${t('Acties voor')} ${row.invoice_number ?? t('Concept')}`}
             className="text-muted-foreground hover:bg-muted/50 size-8 rounded-md"
             disabled={busy}
             size="icon-sm"
@@ -129,9 +129,17 @@ export function invoicesColumns({ t, english, showTechnician }: { t: T; english:
       accessorKey: 'invoice_number',
       header: t('Nummer'),
       cell: ({ row }) => (
-        <Link href={`/admin/facturen/${row.original.id}`} className="text-foreground text-sm font-medium tabular-nums hover:underline">
-          {row.original.invoice_number}
-        </Link>
+        <div className="flex items-center gap-1.5">
+          <Link href={`/admin/facturen/${row.original.id}`} className="text-foreground text-sm font-medium tabular-nums hover:underline">
+            {row.original.invoice_number ?? t('Concept')}
+          </Link>
+          {/* A negative total is a creditfactuur (or a kassaretour): say so, the minus sign alone is easy to miss. */}
+          {Number(row.original.total) < 0 && (
+            <Badge className="border-border bg-muted/40 text-muted-foreground px-1.5 py-0 text-[11px] font-medium" variant="outline">
+              {t('Credit')}
+            </Badge>
+          )}
+        </div>
       ),
     },
     {

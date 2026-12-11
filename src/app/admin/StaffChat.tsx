@@ -53,7 +53,8 @@ export function StaffChat({ office }: { office: boolean }) {
   const examples = [
     l('Order #79214', 'Bestelling #79214'),
     l('Stock for SKU ALRC02', 'Voorraad voor SKU ALRC02'),
-    ...(office ? [l('Summarize the latest conversation', 'Vat het laatste gesprek samen'), l('Draft a support email', 'Maak een conceptmail')] : []),
+    // "Draft a support email" is a fixed template, not writing: shown as what it is.
+    ...(office ? [l('Summarize the latest conversation', 'Vat het laatste gesprek samen'), l('Support email template', 'Standaardmail voor een klantvraag')] : []),
   ];
 
   return <div className="fixed right-4 bottom-4 z-50 sm:right-6 sm:bottom-6">

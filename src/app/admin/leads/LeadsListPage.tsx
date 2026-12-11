@@ -1,5 +1,6 @@
 import { PreviewText } from '@/app/admin/PreviewLanguage';
 import Link from 'next/link';
+import { IS_KEYFORCARS } from '@/config/install';
 import { requireOfficeUser } from '@/lib/crmSession';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import styles from './leads.module.css';
@@ -23,6 +24,10 @@ const TABS = [
 ] as const;
 
 const SOURCES = [
+  // The shops' contact forms (src/lib/kfcShopForms.ts writes 'form:<shop>');
+  // without these a ?bron= link to KeyForCars's own intake was dropped.
+  'form:keyforcars.nl',
+  'form:klapsleutels.nl',
   'hero_wizard',
   'kenteken_form',
   'hero_form',
@@ -278,9 +283,11 @@ export default async function LeadsListPage({
 
   return (
     <>
+      {/* KeyForCars has no klussen (/admin/jobs answers 404 there), so the
+          heading must not promise them. */}
       <PageHead
-        title="Leads / Klussen"
-        sub="Beheer alle leads en klussen op één plek."
+        title={IS_KEYFORCARS ? 'Leads' : 'Leads / Klussen'}
+        sub={IS_KEYFORCARS ? 'Alle aanvragen uit de webshopformulieren en van de telefoon.' : 'Beheer alle leads en klussen op één plek.'}
       />
 
       <Link href="/admin/leads/opvolging" className="text-sm underline underline-offset-4"><PreviewText>Leadopvolging</PreviewText></Link>

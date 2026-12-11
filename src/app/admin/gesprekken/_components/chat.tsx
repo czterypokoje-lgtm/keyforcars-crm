@@ -23,9 +23,13 @@ export type Channel = 'phone' | 'whatsapp' | 'email' | 'form' | 'webchat' | 'sms
 const KNOWN: ReadonlySet<string> = new Set(['phone', 'whatsapp', 'email', 'form', 'webchat', 'sms']);
 const channelOf = (c: Conversation): Channel => (KNOWN.has(c.channel) ? (c.channel as Channel) : 'unknown');
 
+/* Every channel with a tile in the nav. 'form' belongs here: on KeyForCars the
+   shops' contact forms are the main way an enquiry arrives, and a channel left
+   out of this map was reachable only through the Filters dropdown. */
 const channelColor: Partial<Record<Channel,string>> = {
   whatsapp:'bg-emerald-50 text-emerald-900 border-emerald-200', email:'bg-violet-50 text-violet-900 border-violet-200',
-  phone:'bg-blue-50 text-blue-900 border-blue-200', webchat:'bg-orange-50 text-orange-900 border-orange-200',
+  phone:'bg-blue-50 text-blue-900 border-blue-200', form:'bg-amber-50 text-amber-900 border-amber-200',
+  webchat:'bg-orange-50 text-orange-900 border-orange-200',
 };
 
 function subscribeToReadState(notify: () => void) {
@@ -39,10 +43,21 @@ function subscribeToReadState(notify: () => void) {
 
 export function Chat({ conversations: all, now, operator }: { operator:string; conversations: Conversation[]; now: number }) {
   const { t } = usePreviewLanguage();
-  const [kind, setKind] = useState<ReturnType<typeof inboxOf>>('leads');
+  /*
+   * Open on a pane that has something in it. The screen used to start on
+   * "Leads" + WhatsApp, which is empty on an install without WhatsApp
+   * (KeyForCars answers e-mail and website forms): every waiting conversation
+   * sat two filter clicks away behind "Geen gesprekken gevonden". The newest
+   * conversation decides the inbox, and no channel is pre-selected.
+   */
+  const [kind, setKind] = useState<ReturnType<typeof inboxOf>>(
+    // Newest first (the page sorts), and never 'systeem': suppliers and robots
+    // are not an inbox to land in.
+    () => all.map(inboxOf).find((box) => box !== 'systeem') ?? 'leads'
+  );
   const conversations = useMemo(() => all.filter(c => inboxOf(c) === kind), [all,kind]);
   const [view, setView] = useState<View>('inbox');
-  const [channel, setChannel] = useState<Channel | null>('whatsapp');
+  const [channel, setChannel] = useState<Channel | null>(null);
   const [topic, setTopic] = useState<Topic | null>(null);
   const [selected, setSelected] = useState<string | null>(conversations[0]?.id ?? null);
 
@@ -163,7 +178,11 @@ export function Chat({ conversations: all, now, operator }: { operator:string; c
           <SheetContent side="right" className="w-80 p-0" showCloseButton={false}>
             <SheetTitle className="sr-only">{t('Klantgegevens')}</SheetTitle>
             <SheetDescription className="sr-only">{t('Lead en afspraak bij dit gesprek')}</SheetDescription>
-            <ChatProfileDetails conversation={active} onClose={() => setShowContact(false)} />
+            <ChatProfileDetails
+              key={active.id}
+              conversation={active}
+              onClose={() => setShowContact(false)}
+            />
           </SheetContent>
         </Sheet>
       )}

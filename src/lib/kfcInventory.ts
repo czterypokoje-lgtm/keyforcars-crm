@@ -2,11 +2,14 @@ import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { readPhoto, writePhoto } from '@/lib/kfcStockStore';
-import { getCrmUser, seesPurchasePrices, type CrmUser } from '@/lib/crmSession';
-import type { StockArticle, StockBatch, StockBin, StockMove, StockState } from '@/lib/keyforcarsStock';
+import { getCrmUser, seesPrices, seesPurchasePrices, type CrmUser } from '@/lib/crmSession';
+import { listStaff } from '@/lib/kfcStaff';
+import { MOVE_HISTORY, type StockArticle, type StockBatch, type StockBin, type StockDelta, type StockMove, type StockPosition, type StockState } from '@/lib/keyforcarsStock';
 import catalog from '@/data/keyforcars-stock.json';
 import { ARTICLE_CODE, WORKSHOP_PREFIX } from '@/lib/stockCatalog';
 import { binAddress, binLabel, compareBinAddress, parseBinAddress } from '@/lib/kfcBinAddress';
+import { gtin } from '@/lib/stockBulkCount';
+import { misreadBarcode } from '@/lib/ean13';
 
 /*
  * The KeyForCars stock ledger (migration 0090) behind the existing stock UI.
@@ -23,12 +26,12 @@ import { binAddress, binLabel, compareBinAddress, parseBinAddress } from '@/lib/
  * where the data leaves the server, not in the component.
  */
 
-export type Position = { article_code: string; physical: number; unusable: number; reserved: number; available: number; incoming: number };
+export type Position = StockPosition;
 
 const admin = () => createSupabaseAdminClient();
 const binCode = /^[A-Z0-9-]{1,24}$/;
 const articleCode = ARTICLE_CODE; // KFC-… on KeyForCars, AS24-… on Autosleutel24 (src/lib/stockCatalog.ts)
-const MOVE_LIMIT = 2000;
+const MOVE_LIMIT = MOVE_HISTORY;
 
 /** Thrown by the RPCs; mapped to the messages the UI already shows. */
 const RPC_MESSAGES: Record<string, [string, number]> = {
@@ -53,6 +56,10 @@ const RPC_MESSAGES: Record<string, [string, number]> = {
   KFC_PO_NOT_FOUND: ['Inkooporder niet gevonden.', 404],
   KFC_PO_CLOSED: ['Deze inkooporder is afgesloten; er kan niets meer op ontvangen worden.', 409],
   KFC_PO_CANCELLED: ['Deze inkooporder is geannuleerd; er kan niets op ontvangen worden.', 409],
+  // Blind receiving (0158).
+  KFC_BAD_QUANTITY: ['Controleer het ontvangen aantal.', 400],
+  KFC_NO_DEVIATION: ['Deze afwijking bestaat niet (meer).', 404],
+  KFC_BAD_RESOLUTION: ['Deze keuze past niet bij deze afwijking.', 400],
   // Drawer addresses (0153).
   KFC_SEVERAL_LOCATIONS: ['Dit artikel ligt op meerdere locaties met voorraad. Niets gewijzigd; boek het zelf over als het naar één lade moet.', 409],
   KFC_QUARANTINE_TARGET: ['Dit adres is geen gewone lade (quarantaine of bus). Kies een ander adres.', 400],
@@ -174,6 +181,70 @@ export async function positions(): Promise<Position[]> {
 }
 
 /**
+ * What one booking changed, instead of the whole record: every bin of these
+ * articles (so a transfer shows both sides), their five numbers, and the moves
+ * just booked. Every read is filtered by article_code on an index; nothing
+ * here reads a whole table, so a scan costs the same whatever the catalogue.
+ */
+export async function stockDelta(articles: string[], moves: StockMove[], user: CrmUser, extra: Pick<StockDelta, 'photos' | 'batch'> = {}): Promise<StockDelta> {
+  const codes = [...new Set(articles)];
+  const priced = seesPurchasePrices(user);
+  const delta: StockDelta = {
+    articles: codes, bins: [], moves: priced ? moves : moves.map((move) => { const { amountCents, ...rest } = move; void amountCents; return rest; }),
+    positions: [], ...extra,
+  };
+  if (!codes.length) return delta;
+  type Level = { article_code: string; quantity: number; minimum: number; kfc_locations: { shelf: string; box: string; kind: string } | null };
+  type Line = { article_code: string; quantity: number; received: number };
+  const db = admin();
+  // Four reads, each filtered by article_code on an index: the levels cache
+  // (its primary key), unlocated moves and reservations and order lines (their
+  // article indexes). The kfc_stock_position view is not used here: it
+  // aggregates the whole ledger behind left joins, so one article costs the
+  // same as all of them. The five numbers below are its formula (0090).
+  const [levels, unlocated, reserved, ordered] = await Promise.all([
+    db.from('kfc_stock_levels').select('article_code, quantity, minimum, kfc_locations!inner (shelf, box, kind)')
+      .in('article_code', codes).order('article_code').order('location_id'),
+    db.from('kfc_stock_moves').select('article_code, delta').in('article_code', codes).is('location_id', null),
+    db.from('kfc_reservations').select('article_code, delta').in('article_code', codes),
+    db.from('kfc_purchase_order_lines').select('article_code, quantity, received, kfc_purchase_orders!inner (status)')
+      .in('article_code', codes).eq('kfc_purchase_orders.status', 'ordered'),
+  ]);
+  for (const result of [levels, unlocated, reserved, ordered]) {
+    if (result.error) throw new StockError(`Voorraad lezen mislukt: ${result.error.message}`, 500);
+  }
+  const rows = levels.data as unknown as Level[];
+  delta.bins = rows.map((row): StockBin => ({
+    article: row.article_code, shelf: row.kfc_locations?.shelf ?? '', box: row.kfc_locations?.box ?? '',
+    quantity: row.quantity, minimum: row.minimum,
+  }));
+  const sum = <T extends { article_code: string }>(list: T[], code: string, value: (row: T) => number) =>
+    list.filter((row) => row.article_code === code).reduce((total, row) => total + value(row), 0);
+  delta.positions = codes.map((code): StockPosition => {
+    const onShelf = sum(rows, code, (row) => (row.kfc_locations?.kind === 'shelf' ? row.quantity : 0));
+    const unusable = sum(rows, code, (row) => (row.kfc_locations?.kind === 'quarantine' ? row.quantity : 0));
+    const loose = sum(unlocated.data ?? [], code, (row) => row.delta);
+    const held = sum(reserved.data ?? [], code, (row) => row.delta);
+    const incoming = sum((ordered.data ?? []) as unknown as Line[], code, (row) => Math.max(0, row.quantity - row.received));
+    return { article_code: code, physical: onShelf + unusable + loose, unusable, reserved: held, available: onShelf + loose - held, incoming };
+  });
+  return delta;
+}
+
+/** The moves of one bulk count, by its batch id (indexed, migration 0131). */
+async function batchMoves(batchId: string): Promise<StockMove[]> {
+  const locs = await locations();
+  const { data, error } = await admin().from('kfc_stock_moves')
+    .select('article_code, location_id, delta, quantity_after, unit_cost_cents, reason, sales_invoice_id, count_batch_id, note, photo_path, created_at, idempotency_key')
+    .eq('count_batch_id', batchId).order('created_at', { ascending: false });
+  if (error) throw new StockError(`Voorraad lezen mislukt: ${error.message}`, 500);
+  return (data ?? []).map((row) => {
+    const loc = row.location_id ? locs.get(row.location_id) : undefined;
+    return toMove(row, loc?.shelf ?? '', loc?.box ?? '');
+  });
+}
+
+/**
  * Barcode → article code, for scanning: the manufacturer's EAN on a product,
  * next to our own label code. Only barcodes that belong to exactly one
  * article: a barcode on two cards cannot pick one, so it stays "unknown".
@@ -205,8 +276,10 @@ const BARCODE = /^[0-9A-Za-z.\-]{4,40}$/;
  * refused there, and the change lands in the article's history.
  */
 export async function linkBarcode(article: string, barcode: string, user: CrmUser): Promise<void> {
-  const code = barcode.trim();
+  const code = gtin(barcode.trim());
   if (!articleCode.test(article) || !BARCODE.test(code)) throw new StockError('Controleer de barcode (4 tot 40 letters, cijfers, punt of streepje).');
+  // A GS1 number whose check digit fails is a blurred read, not a product: binding it would make every later scan wrong.
+  if (misreadBarcode(code)) throw new StockError('Barcode niet goed gelezen, probeer opnieuw.', 400);
   const db = admin();
   const current = await db.from('kfc_articles').select('ean').eq('code', article).maybeSingle();
   if (current.error) throw new StockError(`Artikel lezen mislukt: ${current.error.message}`, 500);
@@ -239,6 +312,11 @@ async function locationId(shelf: string, box: string, create: boolean): Promise<
   if (found.data) return found.data.id;
   if (!create) return null;
   const made = await db.from('kfc_locations').insert({ warehouse: 'main', shelf, box }).select('id').single();
+  if (made.error?.code === '23505') {
+    // Another phone created this bin a moment ago: use theirs.
+    const again = await db.from('kfc_locations').select('id').eq('warehouse', 'main').eq('shelf', shelf).eq('box', box).maybeSingle();
+    if (again.data) return again.data.id;
+  }
   if (made.error) throw new StockError(`Locatie aanmaken mislukt: ${made.error.message}`, 500);
   return made.data.id;
 }
@@ -259,8 +337,11 @@ export interface MovementInput {
  * `key` is the client's mutationId: a retry with the same key returns the move
  * already booked, a retry with different content is refused by the RPC's
  * unique key.
+ *
+ * Returns the moves booked, newest first: two for a transfer (out, in), none
+ * for a count that found what the ledger already said.
  */
-export async function bookMovement(input: MovementInput, user: CrmUser): Promise<StockMove | null> {
+export async function bookMovement(input: MovementInput, user: CrmUser): Promise<StockMove[]> {
   const { article, operation, shelf, box, quantity, minimum } = input;
   const unlocated = shelf === '' && box === '' && ['receive', 'issue', 'sale', 'return'].includes(operation);
   if (!['count', 'receive', 'issue', 'sale', 'return', 'transfer'].includes(operation) || !articleCode.test(article) ||
@@ -282,7 +363,7 @@ export async function bookMovement(input: MovementInput, user: CrmUser): Promise
       p_created_by: user.id, p_note: input.note || null, p_photo_path: photoPath,
     });
     if (error) throw rpcError(error);
-    return data ? toMove(data, shelf, box) : null;
+    return data ? [toMove(data, shelf, box)] : [];
   }
 
   if (operation === 'transfer') {
@@ -295,8 +376,13 @@ export async function bookMovement(input: MovementInput, user: CrmUser): Promise
     if (!to || !(await levelExists(article, to))) throw new StockError('Tel de bestemming eerst, ook als deze leeg is.', 409);
     const { error } = await db.rpc('kfc_transfer', { p_article: article, p_from: from, p_to: to, p_quantity: quantity, p_key: input.key, p_created_by: user.id, p_note: input.note || null });
     if (error) throw rpcError(error);
-    const { data } = await db.from('kfc_stock_moves').select('*').eq('idempotency_key', `${input.key}:out`).single();
-    return data ? toMove(data, shelf, box) : null;
+    // Both sides, so the screen can show the source and the destination bin.
+    const { data } = await db.from('kfc_stock_moves').select('*').in('idempotency_key', [`${input.key}:out`, `${input.key}:in`]);
+    const side = (suffix: string, at: [string, string]) => {
+      const row = (data ?? []).find((move) => move.idempotency_key === `${input.key}:${suffix}`);
+      return row ? [toMove(row, at[0], at[1])] : [];
+    };
+    return [...side('out', [shelf, box]), ...side('in', [destinationShelf, destinationBox])];
   }
 
   let location: string | null = null;
@@ -313,7 +399,7 @@ export async function bookMovement(input: MovementInput, user: CrmUser): Promise
     p_sales_invoice_id: input.invoiceId ?? null,
   });
   if (error) throw rpcError(error);
-  return toMove(data, shelf, box);
+  return [toMove(data, shelf, box)];
 }
 
 function toMove(row: Record<string, unknown>, shelf: string, box: string): StockMove {
@@ -443,7 +529,9 @@ export async function findArticlesByScan(scan: string) {
   const db = admin();
   const query = () => db.from('kfc_articles').select('code, name, sku, tracking');
   const exact = key.replace(/[\\%_]/g, (char) => '\\' + char);
-  const results = await Promise.all([query().ilike('code', exact), query().ilike('sku', exact), query().contains('ean', [key]), query().ilike('supplier_ref', exact)]);
+  // A barcode learned as 12 digits (UPC-A) and scanned as 13 (EAN-13 with a leading 0), or the other way round, is one barcode.
+  const barcodes = [...new Set([key, gtin(key)])];
+  const results = await Promise.all([query().ilike('code', exact), query().ilike('sku', exact), query().ilike('supplier_ref', exact), ...barcodes.map((barcode) => query().contains('ean', [barcode]))]);
   const matches = new Map<string, { id: string; name: string; sku: string; tracking: string }>();
   for (const result of results) {
     if (result.error) throw new StockError('Artikelen zoeken mislukt.', 500);
@@ -468,11 +556,14 @@ export async function newArticle(name: string, sku: string, ean: string | null =
   return code;
 }
 
-export async function setArticlePhoto(code: string, image: Uint8Array): Promise<void> {
+/** Returns the new photo version, so the caller can patch it in without re-reading the record. */
+export async function setArticlePhoto(code: string, image: Uint8Array): Promise<string> {
   if (!(await articleExists(code))) throw new StockError('Onbekend artikel.');
   await writePhoto(`${code}.jpg`, image);
-  const { error } = await admin().from('kfc_articles').update({ photo_version: `${Date.now()}`, updated_at: new Date().toISOString() }).eq('code', code);
+  const version = `${Date.now()}`;
+  const { error } = await admin().from('kfc_articles').update({ photo_version: version, updated_at: new Date().toISOString() }).eq('code', code);
   if (error) throw new StockError(`Foto opslaan mislukt: ${error.message}`, 500);
+  return version;
 }
 
 export async function movementPhoto(key: string): Promise<Uint8Array | null> {
@@ -495,6 +586,8 @@ export { getCrmUser };
 // ---------------------------------------------------------------------------
 
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
+/** Past this many articles in one bulk count a reload is the smaller answer. */
+const DELTA_ARTICLES = 200;
 const jpeg = (image: Uint8Array) => new Response(new Uint8Array(image), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } });
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -557,10 +650,14 @@ export async function kfcGet(query: URLSearchParams): Promise<Response> {
 export async function kfcPost(input: Record<string, unknown>): Promise<Response> {
   const user = await getCrmUser();
   if (!user) return reply({ error: 'Niet ingelogd' }, 401);
+  // `patch: 1` from the client: answer with what changed instead of the whole
+  // record. A client from before that keeps getting the full state.
+  const patch = input.patch === 1 || input.patch === true;
   try {
     if (input.operation === 'photo') {
       if (typeof input.article !== 'string' || !articleCode.test(input.article)) throw new StockError('Onbekend artikel.');
-      await setArticlePhoto(input.article, decodeJpeg(input.photo, 240_000));
+      const version = await setArticlePhoto(input.article, decodeJpeg(input.photo, 240_000));
+      if (patch) return reply({ delta: { articles: [], bins: [], moves: [], positions: [], photos: { [input.article]: version } } });
       return reply({ state: await loadState(user) });
     }
     if (input.operation === 'linkBarcode') {
@@ -592,6 +689,12 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
         return { article, shelf, box, quantity };
       });
       const saved = await bulkCount(batchId, photos as string[], clean, user);
+      const codes = [...new Set(clean.map((line) => line.article))];
+      if (patch && codes.length <= DELTA_ARTICLES) {
+        if (saved === 0) return reply({ delta: { articles: [], bins: [], moves: [], positions: [] }, duplicate: true });
+        const batch: StockBatch = { id: batchId, time: new Date().toISOString(), lines: clean.length, photos: photos as string[] };
+        return reply({ delta: await stockDelta(codes, await batchMoves(batchId), user, { batch }), saved });
+      }
       const state = await loadState(user);
       return saved === 0 ? reply({ state, duplicate: true }) : reply({ state, saved });
     }
@@ -621,7 +724,12 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
       note, amountCents: amountCents as number | undefined, invoiceId: invoiceId as string | undefined,
       image, key: typeof requestedId === 'string' ? requestedId : newKey(),
     }, user);
-    return reply({ state: await loadState(user), movement });
+    // `movement` stays the move the screen shows (the source side of a transfer), as before.
+    if (patch) {
+      const delta = await stockDelta([str(input.article)], movement, user);
+      return reply({ delta, movement: delta.moves[0] ?? null });
+    }
+    return reply({ state: await loadState(user), movement: movement[0] ?? null });
   } catch (error) {
     if (error instanceof StockError) return reply({ error: error.message }, error.status);
     throw error;
@@ -633,7 +741,12 @@ export async function kfcPost(input: Record<string, unknown>): Promise<Response>
 // scan is the only writer of 'received' moves.
 // ---------------------------------------------------------------------------
 
-export interface PurchaseLine { photos: number[]; id: string; article_code: string; name: string; sku: string; quantity: number; received: number; unit_cost_cents: number | null }
+/**
+ * quantity, received and unit_cost_cents are null for a user who counts blind
+ * (0158): the expected number must not reach that browser at all, so the screen
+ * shows the blind receive form exactly when quantity is null.
+ */
+export interface PurchaseLine { photos: number[]; id: string; article_code: string; name: string; sku: string; quantity: number | null; received: number | null; unit_cost_cents: number | null }
 export interface PurchaseOrder {
   id: string; supplier: string; supplier_id: string | null; status: PurchaseOrderStatus; expected_on: string | null;
   note: string | null; created_at: string; ordered_at: string | null; received_at: string | null; lines: PurchaseLine[];
@@ -649,7 +762,8 @@ export async function listPurchaseOrders(user: CrmUser): Promise<PurchaseOrder[]
     .select('id, supplier, supplier_id, status, expected_on, note, created_at, ordered_at, received_at, invoice_ref, document_type, closed_at, close_reason, kfc_purchase_order_lines (id, article_code, quantity, received, unit_cost_cents, kfc_stock_moves(id,kfc_receipt_photos(move_id)), kfc_articles (name, sku))')
     .order('created_at', { ascending: false }).limit(200);
   if (error) throw new StockError(`Inkooporders lezen mislukt: ${error.message}`, 500);
-  const prices = seesPurchasePrices(user);
+  const blind = await countsBlind(user);
+  const prices = !blind && seesPurchasePrices(user);
   return (data ?? []).map((row) => {
     const lines = (row.kfc_purchase_order_lines as unknown as { kfc_stock_moves: { id: number; kfc_receipt_photos: { move_id: number } | null }[]; id: string; article_code: string; quantity: number; received: number; unit_cost_cents: number | null; kfc_articles: { name: string; sku: string } | null }[]) ?? [];
     return {
@@ -659,7 +773,7 @@ export async function listPurchaseOrders(user: CrmUser): Promise<PurchaseOrder[]
       closed_at: row.closed_at ?? null, close_reason: row.close_reason ?? null,
       lines: lines.map((line) => ({
         photos: line.kfc_stock_moves.filter(move => move.kfc_receipt_photos?.move_id).map(move => move.id), id: line.id, article_code: line.article_code, name: line.kfc_articles?.name ?? line.article_code, sku: line.kfc_articles?.sku ?? '',
-        quantity: line.quantity, received: line.received, unit_cost_cents: prices ? line.unit_cost_cents : null,
+        quantity: blind ? null : line.quantity, received: blind ? null : line.received, unit_cost_cents: prices ? line.unit_cost_cents : null,
       })),
     };
   });
@@ -727,6 +841,83 @@ export async function setPurchaseOrderStatus(id: string, status: 'ordered' | 'ca
   const { error } = await db.from('kfc_purchase_orders')
     .update(status === 'ordered' ? { status, ordered_at: new Date().toISOString() } : { status }).eq('id', id);
   if (error) throw new StockError(`Status wijzigen mislukt: ${error.message}`, 500);
+}
+
+/** Note on a purchase order that a purchase invoice made; also how it is found back. */
+export const INVOICE_ORDER_NOTE = 'Van inkoopfactuur ';
+
+/**
+ * The purchase order that carries the goods of invoice lines without an order
+ * (0149 keeps the three-way match: the invoice books prices, only a receipt
+ * books stock). One 'ordered' order per invoice, so the warehouse receives
+ * those goods on the Inkoop screen like any other order. It is found back by
+ * supplier + invoice number + this note, so saving the same draft twice reuses
+ * it instead of ordering again.
+ *
+ * Returns one order line id per line, in the order given; `stale` are its lines
+ * the draft no longer bills (delete them after the invoice stopped pointing at
+ * them) and `created` says whether the order is new (cancel it when the save
+ * that asked for it fails).
+ */
+export async function orderForPurchaseInvoice(
+  supplierId: string, invoiceRef: string, lines: { article_code: string; quantity: number; unit_cost_cents: number }[], user: CrmUser,
+): Promise<{ po: string; lineIds: string[]; stale: string[]; created: boolean }> {
+  const db = admin();
+  const ref = cleanInvoiceRef(invoiceRef);
+  if (!ref) throw new StockError('Vul het factuurnummer van de leverancier in (max. 80 tekens).');
+  if (!lines.length || lines.length > 200) throw new StockError('Tussen 1 en 200 regels per inkooporder.');
+  for (const line of lines) {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 100_000) throw new StockError('Controleer de aantallen.');
+    if (!Number.isSafeInteger(line.unit_cost_cents) || line.unit_cost_cents < 0 || line.unit_cost_cents > 100_000_000) throw new StockError('Controleer de inkoopprijs.');
+  }
+  const found = await db.from('kfc_purchase_orders')
+    .select('id, kfc_purchase_order_lines (id, article_code, quantity, received, unit_cost_cents)')
+    .eq('supplier_id', supplierId).eq('invoice_ref', ref).eq('note', `${INVOICE_ORDER_NOTE}${ref}`).neq('status', 'cancelled')
+    .order('created_at').limit(1).maybeSingle();
+  if (found.error) throw new StockError(`Inkooporder lezen mislukt: ${found.error.message}`, 500);
+  const existing = (found.data?.kfc_purchase_order_lines ?? []) as unknown as { id: string; article_code: string; quantity: number; received: number; unit_cost_cents: number | null }[];
+  let po = (found.data?.id as string | undefined) ?? '';
+  const created = !po;
+  if (created) {
+    const account = await orderSupplier({ supplier: '', supplier_id: supplierId, lines: [] }, user);
+    const order = await db.from('kfc_purchase_orders').insert({
+      supplier: account.name, supplier_id: account.id, status: 'ordered', ordered_at: new Date().toISOString(),
+      note: `${INVOICE_ORDER_NOTE}${ref}`, invoice_ref: ref, created_by: user.id,
+    }).select('id').single();
+    if (order.error) throw new StockError(`Inkooporder aanmaken mislukt: ${order.error.message}`, 500);
+    po = order.data.id;
+  }
+  // One existing line per invoice line, matched on the article; the rest is new.
+  const claimed = new Set<string>();
+  const lineIds: string[] = [];
+  const add: Record<string, unknown>[] = [];
+  for (const line of lines) {
+    const match = existing.find((row) => row.article_code === line.article_code && !claimed.has(row.id));
+    if (!match) {
+      const id = randomUUID();
+      lineIds.push(id);
+      add.push({ id, po_id: po, article_code: line.article_code, quantity: line.quantity, unit_cost_cents: line.unit_cost_cents });
+      continue;
+    }
+    claimed.add(match.id);
+    lineIds.push(match.id);
+    // Never below what the warehouse already received: those units are in the building.
+    const quantity = Math.max(line.quantity, match.received);
+    if (quantity !== match.quantity || match.unit_cost_cents !== line.unit_cost_cents) {
+      const changed = await db.from('kfc_purchase_order_lines').update({ quantity, unit_cost_cents: line.unit_cost_cents }).eq('id', match.id);
+      if (changed.error) throw new StockError(`Inkoopregel bijwerken mislukt: ${changed.error.message}`, 500);
+    }
+  }
+  if (add.length) {
+    const inserted = await db.from('kfc_purchase_order_lines').insert(add);
+    // The article code is typed by hand on the invoice; an unknown one trips the foreign key.
+    if (inserted.error) {
+      throw /foreign key|kfc_articles/i.test(inserted.error.message)
+        ? new StockError('Een artikelcode op deze factuur bestaat niet. Kies een bestaand artikel of maak het artikel eerst aan.')
+        : new StockError(`Inkoopregels opslaan mislukt: ${inserted.error.message}`, 500);
+    }
+  }
+  return { po, lineIds, stale: existing.filter((row) => !claimed.has(row.id) && row.received === 0).map((row) => row.id), created };
 }
 
 /**
@@ -833,13 +1024,105 @@ export async function purchaseDocument(id: string): Promise<{ bytes: Uint8Array;
   return bytes ? { bytes, type: data.document_type } : null;
 }
 
-/** Goods received for one line, onto a shelf and box (created if new). */
-export async function receivePurchaseLine(lineId: string, quantity: number, shelf: string, box: string, key: string, user: CrmUser, photo: string | null, mime: string | null): Promise<number> {
-  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100_000) throw new StockError('Controleer het ontvangen aantal.');
+// ---------------------------------------------------------------------------
+// Blind receiving (0158). The warehouse counts what arrived without being
+// shown what was expected; a difference becomes a record for the office
+// instead of a refusal. Office keeps the old form and the old refusal: they
+// need the expected number to settle a deviation.
+// ---------------------------------------------------------------------------
+
+/** The setting. On when the row is missing too: never fall back to showing the expected quantity. */
+export async function blindReceiving(): Promise<boolean> {
+  const { data } = await admin().from('kfc_receipt_settings').select('blind_receiving').maybeSingle();
+  return data?.blind_receiving ?? true;
+}
+
+/** True when this user must count blind: the setting is on and they are not office. */
+export async function countsBlind(user: CrmUser): Promise<boolean> {
+  return !seesPrices(user) && (await blindReceiving());
+}
+
+/** Office switches blind receiving on or off (Instellingen). */
+export async function setBlindReceiving(on: boolean, user: CrmUser): Promise<void> {
+  if (!seesPrices(user)) throw new StockError('Alleen kantoor wijzigt deze instelling.', 403);
+  const { error } = await admin().from('kfc_receipt_settings')
+    .upsert({ id: true, blind_receiving: on, set_by: user.id, set_at: new Date().toISOString() });
+  if (error) throw new StockError(`Instelling opslaan mislukt: ${error.message}`, 500);
+}
+
+export type DeviationKind = 'surplus' | 'shortage';
+export type DeviationResolution = 'accept' | 'return' | 'close_short' | 'wait';
+export interface ReceiptDeviation {
+  id: number; kind: DeviationKind; order_id: string; supplier: string; article_code: string; name: string; sku: string;
+  expected: number; counted: number; difference: number; bin: string | null; photo: number | null;
+  note: string | null; created_at: string; by: string | null;
+}
+export interface ReceiptResult { move: number | null; deviation: DeviationKind | null }
+
+/** Open deviations for the Inkoop screen. Office only: the rows carry the expected quantity. */
+export async function listOpenReceiptDeviations(user: CrmUser): Promise<ReceiptDeviation[]> {
+  if (!seesPrices(user)) return [];
+  const { data, error } = await admin().from('kfc_receipt_deviations')
+    .select('id, kind, order_id, article_code, expected, counted, difference, note, created_at, created_by, move_id, kfc_articles (name, sku), kfc_purchase_orders (supplier), kfc_locations (shelf, box), kfc_stock_moves (id, kfc_receipt_photos (move_id))')
+    .eq('status', 'open').order('created_at', { ascending: false }).limit(100);
+  if (error) throw new StockError(`Afwijkingen lezen mislukt: ${error.message}`, 500);
+  const rows = (data ?? []) as unknown as {
+    id: number; kind: DeviationKind; order_id: string; article_code: string; expected: number; counted: number;
+    difference: number; note: string | null; created_at: string; created_by: string | null; move_id: number | null;
+    kfc_articles: { name: string; sku: string } | null; kfc_purchase_orders: { supplier: string } | null;
+    kfc_locations: { shelf: string; box: string } | null;
+    kfc_stock_moves: { id: number; kfc_receipt_photos: { move_id: number } | null } | null;
+  }[];
+  // Names for "who"; a failed staff read only costs that column.
+  const emails = new Map<string, string>();
+  if (rows.some((row) => row.created_by)) {
+    try {
+      for (const member of await listStaff()) emails.set(member.id, member.email);
+    } catch { /* the deviation is shown without a name */ }
+  }
+  return rows.map((row) => ({
+    id: row.id, kind: row.kind, order_id: row.order_id, supplier: row.kfc_purchase_orders?.supplier ?? '',
+    article_code: row.article_code, name: row.kfc_articles?.name ?? row.article_code, sku: row.kfc_articles?.sku ?? '',
+    expected: row.expected, counted: row.counted, difference: row.difference,
+    bin: row.kfc_locations ? binLabel(row.kfc_locations.shelf, row.kfc_locations.box) : null,
+    photo: row.kfc_stock_moves?.kfc_receipt_photos?.move_id ?? null,
+    note: row.note, created_at: row.created_at, by: row.created_by ? emails.get(row.created_by) ?? null : null,
+  }));
+}
+
+/** Office settles one deviation: surplus accept/return, shortage close_short/wait. */
+export async function resolveReceiptDeviation(id: number, resolution: DeviationResolution, note: string | null, user: CrmUser): Promise<void> {
+  if (!seesPrices(user)) throw new StockError('Alleen kantoor handelt afwijkingen bij ontvangst af.', 403);
+  const text = note?.trim() ? note.trim().slice(0, 500) : null;
+  const { error } = await admin().rpc('kfc_resolve_receipt_deviation', { p_id: id, p_resolution: resolution, p_user: user.id, p_note: text });
+  if (error) throw rpcError(error);
+}
+
+/**
+ * Goods received for one line, onto a shelf and box (created if new).
+ *
+ * Blind (warehouse, setting on): `quantity` is what was counted, `allIn` is
+ * "alles van deze regel is binnen". More than open books the open units and
+ * reports the surplus; less than open with allIn books it and reports the
+ * shortage. The answer never names a quantity.
+ */
+export async function receivePurchaseLine(lineId: string, quantity: number, shelf: string, box: string, key: string, user: CrmUser, photo: string | null, mime: string | null, allIn = false): Promise<ReceiptResult> {
+  const blind = await countsBlind(user);
+  const least = blind && allIn ? 0 : 1;   // blind: "nothing came for this line" is an answer too
+  if (!Number.isSafeInteger(quantity) || quantity < least || quantity > 100_000) throw new StockError('Controleer het ontvangen aantal.');
   if (!binCode.test(shelf) || !binCode.test(box)) throw new StockError('Controleer locatie en bakcode.');
   const location = await locationId(shelf, box, true);
-  const { data, error } = await admin().rpc('kfc_receive_with_photo', { p_line: lineId, p_quantity: quantity, p_location: location, p_key: key, p_created_by: user.id, p_photo: photo, p_mime: mime });
-  if (error?.message.includes('KFC_RECEIPT_CONFLICT')) throw new StockError('Controleer de openstaande hoeveelheid en de ontvangst.', 409);
+  if (!blind) {
+    const { data, error } = await admin().rpc('kfc_receive_with_photo', { p_line: lineId, p_quantity: quantity, p_location: location, p_key: key, p_created_by: user.id, p_photo: photo, p_mime: mime });
+    if (error?.message.includes('KFC_RECEIPT_CONFLICT')) throw new StockError('Controleer de openstaande hoeveelheid en de ontvangst.', 409);
+    if (error) throw rpcError(error);
+    return { move: data, deviation: null };
+  }
+  const { data, error } = await admin().rpc('kfc_receive_blind', {
+    p_line: lineId, p_counted: quantity, p_location: location, p_key: key, p_created_by: user.id,
+    p_photo: photo, p_mime: mime, p_all_in: allIn,
+  });
   if (error) throw rpcError(error);
-  return data;
+  const result = (data ?? {}) as { move?: number | null; deviation?: DeviationKind | null };
+  return { move: result.move ?? null, deviation: result.deviation ?? null };
 }

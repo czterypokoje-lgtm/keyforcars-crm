@@ -6,8 +6,9 @@ import { getBrandLogo } from '@/lib/brandLogos';
 import styles from './leads.module.css';
 import Link from 'next/link';
 import { waLink } from '@/lib/whatsapp';
+import { IS_KEYFORCARS } from '@/config/install';
 import { PageHead, Badge } from '../_ui';
-import { MoreHorizontal, Phone, MessageCircle, UserPlus, CheckSquare, MapPin, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
+import { MoreHorizontal, Phone, MessageCircle, Mail, UserPlus, CheckSquare, MapPin, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
 
 export interface LeadRow {
   id: string;
@@ -277,9 +278,18 @@ function LeadDetailDrawer({ lead, onClose }: { lead: LeadRow; onClose: () => voi
       </div>
 
       <div className={styles.drawerFoot}>
-        <Link href={`/admin/jobs/nieuw?lead=${lead.id}`} className={styles.btnPrimary} style={{textDecoration: 'none'}}>
-          <UserPlus size={16} /> Monteur Toewijzen
-        </Link>
+        {/* KeyForCars has no technicians and /admin/jobs answers 404 there
+            (src/config/install.ts), so the button went nowhere. Its enquiries
+            arrive by e-mail and website form, which is what it gets instead. */}
+        {!IS_KEYFORCARS ? (
+          <Link href={`/admin/jobs/nieuw?lead=${lead.id}`} className={styles.btnPrimary} style={{textDecoration: 'none'}}>
+            <UserPlus size={16} /> Monteur Toewijzen
+          </Link>
+        ) : lead.email ? (
+          <a href={`mailto:${lead.email}`} className={styles.btnPrimary} style={{textDecoration: 'none'}}>
+            <Mail size={16} /> <PreviewText>{"Klant mailen"}</PreviewText>
+          </a>
+        ) : null}
         <a href={`tel:${lead.phone_e164 || lead.phone}`} className={styles.btnSecondary} style={{textDecoration: 'none'}}>
           <Phone size={16} /> Klant Bellen
         </a>

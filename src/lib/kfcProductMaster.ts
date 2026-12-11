@@ -45,6 +45,10 @@ function mapError(error: { message: string; code?: string }): MasterError {
   if (m.includes('KFC_NO_CATEGORY')) return new MasterError('Categorie niet gevonden.', 404);
   const duplicate = /KFC_DUPLICATE_BARCODE:(\S+)/.exec(m);
   if (duplicate) return new MasterError(`Barcode ${duplicate[1]} hoort al bij een ander artikel.`, 409);
+  // Migration 0157: one SKU, one article. The database is the judge, so two
+  // people saving the same SKU at the same moment cannot both get through.
+  const sku = /KFC_DUPLICATE_SKU:(.+?)(?:["\n]|$)/.exec(m);
+  if (sku) return new MasterError(`SKU ${sku[1].trim()} hoort al bij een ander artikel. Elke SKU mag maar bij één artikel staan: de webshopkoppeling zoekt het artikel op SKU.`, 409);
   const conflict = /KFC_CONFLICT:([^\s"]+)/.exec(m);
   if (conflict) return new MasterError(`Intussen door iemand anders gewijzigd: ${conflict[1].split(',').slice(0, 10).join(', ')}. Laad opnieuw en probeer het nog eens.`, 409);
   if (error.code === '23505' || m.includes('kfc_categories_sibling_name')) return new MasterError('Er bestaat al een categorie met die naam op dit niveau.', 409);
@@ -242,8 +246,22 @@ export async function saveArticleChanges(changes: unknown, user: CrmUser): Promi
     const after = { ...change.after };
     if (Array.isArray(after.ean)) after.ean = [...new Set((after.ean as string[]).map((e) => e.trim()).filter(Boolean))];
     if (typeof after.name === 'string') after.name = after.name.trim();
+    if (typeof after.sku === 'string') after.sku = after.sku.trim();
     return { code: change.code, before: change.before, after };
   });
+  /*
+   * One SKU, one article (migration 0157). The trigger in the database catches
+   * a SKU another article already holds; what it cannot see is this grid giving
+   * the same new SKU to two rows at once, because each row passes on its own.
+   */
+  const claimed = new Map<string, string>();
+  for (const change of clean) {
+    const sku = typeof change.after.sku === 'string' ? change.after.sku.toUpperCase() : '';
+    if (!sku) continue;
+    const other = claimed.get(sku);
+    if (other) throw new MasterError(`SKU ${change.after.sku} staat in deze wijziging bij twee artikelen (${other} en ${change.code}). Elke SKU mag maar bij één artikel staan.`, 409);
+    claimed.set(sku, change.code);
+  }
   const { data, error } = await db().rpc('kfc_bulk_update_articles', { p_changes: clean, p_user: user.id });
   if (error) throw mapError(error);
   return Number((data as { updated?: number } | null)?.updated ?? 0);

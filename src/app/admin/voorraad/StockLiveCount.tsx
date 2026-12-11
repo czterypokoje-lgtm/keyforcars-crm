@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Flashlight, Minus, Pause, Play, Plus, Save, Search, Trash2, X } from 'lucide-react';
-import type { StockArticle, StockBin, StockState } from '@/lib/keyforcarsStock';
+import type { StockArticle, StockBin, StockPatch } from '@/lib/keyforcarsStock';
 import { normaliseCode, trustedUnknownCode } from '@/lib/stockBulkCount';
 import {
   LIVE_MAX_LINES, adjust, cleanBinCode, dismissUnknown, emptyTally, hasWork, isFull, linkUnknown, observeFrame,
@@ -20,13 +20,13 @@ const BIN_STORAGE = 'kfc-live-count-bin';
 /** Part of the video (width, height) inside the scan frame; only that part is decoded. */
 const SCAN_W = 0.84;
 const SCAN_H = 0.6;
-const FRAME_MAX_SIDE = 1024;
 const FRAME_PAUSE_MS = 60;
 
 type Phase = 'bin' | 'scan' | 'review' | 'saving';
 type Camera = 'off' | 'starting' | 'live' | 'paused';
 type Picker = { mode: 'link'; code: string } | { mode: 'add' } | null;
-type Scanner = { scan: (file: File) => Promise<{ codes: LiveCode[]; error?: string }>; close: () => void };
+/** Loaded on the first frame: the decoder pool owns the frame size and the deep-pass knobs. */
+type Pool = typeof import('./bulkScanPool');
 type Lock = { release: () => Promise<void> };
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -65,14 +65,21 @@ function storedBin() {
  * comes into view adds one; saving replaces the quantity of each counted
  * article in that bin.
  */
-export default function StockLiveCount({ resolve, byId, articles, bins, demo, onClose, onSaved, onLink }: {
+export default function StockLiveCount({ resolve, byId, articles, bins, demo, initial, onClose, onSaved, onLink }: {
   resolve: (code: string) => string | null;
   byId: Map<string, StockArticle>;
   articles: StockArticle[];
   bins: StockBin[];
   demo: boolean;
+  /**
+   * Start on this drawer instead of the last one counted on this phone (the
+   * post-receipt list opens the count on the drawer it names). The bin step is
+   * still shown: that is where "Volgens het systeem liggen in deze bak …" is.
+   */
+  initial?: { shelf: string; box: string };
   onClose: () => void;
-  onSaved: (state: StockState, saved: number) => void;
+  /** What the server answered: a delta (what changed) or the whole record. */
+  onSaved: (result: StockPatch, saved: number) => void;
   onLink?: (barcode: string, articleId: string) => Promise<string | null>;
 }) {
   const { t } = usePreviewLanguage();
@@ -80,7 +87,8 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
-  const scanner = useRef<Scanner | null>(null);
+  const scanner = useRef<ReturnType<Pool['liveScanner']> | null>(null);
+  const grab = useRef<Pool['grabFrame'] | null>(null);
   const generation = useRef(0);
   const audio = useRef<AudioContext | null>(null);
   const wakeLock = useRef<Lock | null>(null);
@@ -89,7 +97,9 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
   const tallyRef = useRef<LiveTally>(emptyTally());
   const saved = useRef(false);
 
-  const [initialBin] = useState(storedBin);
+  const [initialBin] = useState(() => (initial
+    ? { shelf: cleanBinCode(initial.shelf), box: cleanBinCode(initial.box) }
+    : storedBin()));
   const [shelf, setShelf] = useState(initialBin.shelf);
   const [box, setBox] = useState(initialBin.box);
   const [phase, setPhase] = useState<Phase>('bin');
@@ -241,37 +251,17 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
     setCamera('paused');
   }
 
-  /** The part of the frame inside the scan area, scaled down, as a JPEG. */
-  function grabFrame(): Promise<File | null> {
-    const element = video.current;
-    if (!element || !element.videoWidth || !element.videoHeight || element.readyState < 2) return Promise.resolve(null);
-    const videoWidth = element.videoWidth;
-    const videoHeight = element.videoHeight;
-    const shownWidth = element.clientWidth || videoWidth;
-    const shownHeight = element.clientHeight || videoHeight;
-    // object-fit: cover: the element shows the centre of the frame at this scale.
-    const scale = Math.max(shownWidth / videoWidth, shownHeight / videoHeight);
-    const cropWidth = Math.min(videoWidth, (shownWidth / scale) * SCAN_W);
-    const cropHeight = Math.min(videoHeight, (shownHeight / scale) * SCAN_H);
-    const out = Math.min(1, FRAME_MAX_SIDE / Math.max(cropWidth, cropHeight));
-    const target = canvas.current ??= document.createElement('canvas');
-    target.width = Math.max(1, Math.round(cropWidth * out));
-    target.height = Math.max(1, Math.round(cropHeight * out));
-    const context = target.getContext('2d');
-    if (!context) return Promise.resolve(null);
-    context.drawImage(element, (videoWidth - cropWidth) / 2, (videoHeight - cropHeight) / 2, cropWidth, cropHeight, 0, 0, target.width, target.height);
-    return new Promise((done) => target.toBlob((blob) => done(blob ? new File([blob], 'frame.jpg', { type: 'image/jpeg' }) : null), 'image/jpeg', 0.85));
-  }
-
   /** One frame at a time: grab, decode, count, then the next frame. Stops when `run` is no longer current. */
   async function loop(run: number) {
-    if (!scanner.current) {
-      const { liveScanner } = await import('./bulkScanPool');
+    if (!grab.current || !scanner.current) {
+      const { grabFrame, liveScanner } = await import('./bulkScanPool');
+      grab.current ??= grabFrame;
       scanner.current ??= liveScanner();
     }
     let failures = 0;
     while (run === generation.current) {
-      const file = await grabFrame();
+      // The deep pass also wants a sharper frame, so the decoder says how big to grab it.
+      const file = await grab.current(video.current, canvas, SCAN_W, SCAN_H, scanner.current!.maxSide());
       if (run !== generation.current) break;
       if (!file) { await wait(200); continue; }
       const result = await scanner.current!.scan(file);
@@ -381,12 +371,12 @@ export default function StockLiveCount({ resolve, byId, articles, bins, demo, on
     try {
       const response = await fetch(demo ? `${api}?demo=1` : api, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operation: 'bulkCount', batchId, photos: [], lines }),
+        body: JSON.stringify({ operation: 'bulkCount', batchId, photos: [], lines, patch: 1 }),
       });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok || !body.state) throw new Error(body.error || 'Opslaan is mislukt.');
+      if (!response.ok || !(body.state || body.delta)) throw new Error(body.error || 'Opslaan is mislukt.');
       saved.current = true;
-      onSaved(body.state as StockState, lines.length);
+      onSaved(body as StockPatch, lines.length);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : 'Opslaan is mislukt.');
       setPhase('review');

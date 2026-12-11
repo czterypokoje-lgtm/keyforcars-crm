@@ -74,15 +74,62 @@ export async function scanPhotos(files: File[], options: {
   await Promise.all(Array.from({ length: lanes }, lane));
 }
 
+/** Live frames: the longest side of the grabbed frame, and of a deep pass (see liveScanner). */
+export const FRAME_MAX_SIDE = 1024;
+const DEEP_MAX_SIDE = 1600;
+/** Consecutive frames without a single code before the deep pass is switched on. */
+const DEEP_AFTER = 4;
+
+/**
+ * The part of the camera image to decode, as a JPEG file: the whole frame, or
+ * — with a scan area smaller than the element (`object-fit: cover`) — the part
+ * of the video inside it. `store` holds the reused canvas.
+ */
+export function grabFrame(element: HTMLVideoElement | null, store: { current: HTMLCanvasElement | null },
+  scanW = 1, scanH = 1, maxSide = FRAME_MAX_SIDE): Promise<File | null> {
+  if (!element || !element.videoWidth || !element.videoHeight || element.readyState < 2) return Promise.resolve(null);
+  const videoWidth = element.videoWidth;
+  const videoHeight = element.videoHeight;
+  const shownWidth = element.clientWidth || videoWidth;
+  const shownHeight = element.clientHeight || videoHeight;
+  // object-fit: cover: the element shows the centre of the frame at this scale.
+  const scale = Math.max(shownWidth / videoWidth, shownHeight / videoHeight);
+  const full = scanW >= 1 && scanH >= 1;
+  const cropWidth = full ? videoWidth : Math.min(videoWidth, (shownWidth / scale) * scanW);
+  const cropHeight = full ? videoHeight : Math.min(videoHeight, (shownHeight / scale) * scanH);
+  const out = Math.min(1, maxSide / Math.max(cropWidth, cropHeight));
+  const target = store.current ??= document.createElement('canvas');
+  target.width = Math.max(1, Math.round(cropWidth * out));
+  target.height = Math.max(1, Math.round(cropHeight * out));
+  const context = target.getContext('2d');
+  if (!context) return Promise.resolve(null);
+  context.drawImage(element, (videoWidth - cropWidth) / 2, (videoHeight - cropHeight) / 2, cropWidth, cropHeight, 0, 0, target.width, target.height);
+  return new Promise((done) => target.toBlob((blob) => done(blob ? new File([blob], 'frame.jpg', { type: 'image/jpeg' }) : null), 'image/jpeg', 0.85));
+}
+
 /**
  * One long-lived decoder worker for the continuous camera count. `scanPhotos`
  * starts fresh workers per batch, which would load and verify the WASM
  * decoder again for every frame; this keeps one worker warm and decodes one
  * frame at a time with the worker's lighter live pass. A second call while a
  * frame is still being read is refused, a stuck or crashed worker is replaced.
+ *
+ * Decoder tuning knobs for the live pass, all three in this file:
+ *   FRAME_MAX_SIDE  cheap pass: frame size that keeps a phone at a few frames
+ *                   per second (one binarizer, no rotate, no invert).
+ *   DEEP_AFTER      consecutive empty frames before the deep pass starts. Low
+ *                   means a sluggish phone reaches it sooner; raise it if
+ *                   scanning feels slow between labels.
+ *   DEEP_MAX_SIDE   deep pass: a sharper frame, plus inverted codes and a
+ *                   second binarizer in the worker. Roughly twice the time per
+ *                   frame, so it is only used while nothing is being read and
+ *                   drops away the moment a code comes back.
+ * `maxSide()` is the size the caller should grab the next frame at.
  */
 export function liveScanner(options: { maxSide?: number; timeoutMs?: number } = {}) {
-  const { maxSide = 1280, timeoutMs = 15_000 } = options;
+  const { maxSide = FRAME_MAX_SIDE, timeoutMs = 15_000 } = options;
+  let blind = 0;
+  const deep = () => blind >= DEEP_AFTER;
   const spawn = () => new Worker(new URL('./bulkScan.worker.ts', import.meta.url), { type: 'module' });
   let worker: Worker | null = null;
   let busy = false;
@@ -104,6 +151,7 @@ export function liveScanner(options: { maxSide?: number; timeoutMs?: number } = 
         if (done) return;
         done = true;
         busy = false;
+        if (!response.error) blind = response.codes.length ? 0 : blind + 1;
         stopPending = null;
         window.clearTimeout(timer);
         current.onmessage = null;
@@ -119,7 +167,7 @@ export function liveScanner(options: { maxSide?: number; timeoutMs?: number } = 
       stopPending = () => fail('Gestopt.');
       current.onmessage = (event: MessageEvent<ScanResponse>) => finish(event.data);
       current.onerror = (event) => { event.preventDefault(); fail('De codelezer is gestopt.'); };
-      const request: ScanRequest = { id, file, maxSide, live: true };
+      const request: ScanRequest = { id, file, maxSide: deep() ? DEEP_MAX_SIDE : maxSide, live: true, deep: deep() };
       current.postMessage(request);
     });
   }
@@ -131,5 +179,5 @@ export function liveScanner(options: { maxSide?: number; timeoutMs?: number } = 
     worker = null;
   }
 
-  return { scan, close };
+  return { scan, close, maxSide: () => (deep() ? DEEP_MAX_SIDE : maxSide) };
 }

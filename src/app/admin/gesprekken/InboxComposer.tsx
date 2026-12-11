@@ -12,6 +12,13 @@ import { TOPIC_LABEL, type Topic } from './_components/topics';
 
 type ThreadInfo = NonNullable<Conversation['thread']>;
 
+const INBOX_INSERT = 'crm-inbox-insert';
+
+/** Put a ready text in the reply box of an open thread, from anywhere on the screen. */
+export const insertIntoComposer = (threadId: string, text: string) => {
+  window.dispatchEvent(new CustomEvent(INBOX_INSERT, { detail: { threadId, text } }));
+};
+
 const MODE_LABEL: Record<ThreadInfo['aiMode'], string> = {
   off: 'Assistent uit',
   draft: 'Assistent maakt concept',
@@ -39,6 +46,21 @@ export default function InboxComposer({
   const [status, setStatus] = React.useState(thread.status);
   const [busy, setBusy] = React.useState<null | 'send' | 'draft' | 'mode' | 'status'>(null);
   const [note, setNote] = React.useState<{ tone: 'ok' | 'bad'; text: string } | null>(null);
+
+  /* Text handed over from another pane (see insertIntoComposer below). A window
+     event, like the screen's own 'crm-transcript-opened': the Klantcontext panel
+     lives in a Sheet outside this tree, and threading a prop through three
+     components for one button is more wiring than the button is worth. */
+  React.useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; text?: string }>).detail;
+      if (!detail?.text || detail.threadId !== thread.id) return;
+      setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${detail.text}` : detail.text!));
+      setNote(null);
+    };
+    window.addEventListener(INBOX_INSERT, listener);
+    return () => window.removeEventListener(INBOX_INSERT, listener);
+  }, [thread.id]);
 
   async function call(body: Record<string, unknown>, kind: NonNullable<typeof busy>) {
     setBusy(kind);

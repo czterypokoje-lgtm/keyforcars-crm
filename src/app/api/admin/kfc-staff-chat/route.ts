@@ -31,7 +31,7 @@ export async function POST(request: Request) {
   const query = parseStaffQuery(message, today);
 
   const summary = /summary|summari[sz]e|samenvatt|görüşme|özet/i.test(message) && !query.reportCue;
-  const draft = /draft|concept|taslak/i.test(message);
+  const draft = /draft|concept|taslak|template|sjabloon|standaardmail/i.test(message);
   const directOrder = message.match(/(?:#|\b(?:order|bestelling|sipariş)\s+#?)(\d{1,20})\b/i)?.[1];
   const directSku = (query.sku ?? (/^(?=.*[a-z])(?=.*\d)[a-z0-9_-]{2,40}$/i.test(message) ? message : '')).toUpperCase();
   const skuLookup = !!directSku && !query.topics.some((topic) => topic !== 'stock') && !query.category && !query.period && !query.periodIssue;
@@ -131,9 +131,10 @@ export async function POST(request: Request) {
         ? say('Hello! I can look up orders, stock and reports from the CRM. What would you like to know?', 'Hallo! Ik kan bestellingen, voorraad en rapporten uit het CRM opzoeken. Wat wil je weten?')
         : routed.text);
     }
+    // No language model is configured on this install (KFC_LOCAL_MODEL unset): say what the assistant does understand, not "temporarily".
     if (!routed && !summary && !draft && !directOrder && !skuLookup) return reply(say(
-      'The local chat model is temporarily unavailable. You can still ask using “Order #79214”, “SKU ALRC02” or “Order report for October 2026”.',
-      'Het lokale chatmodel is tijdelijk niet beschikbaar. Gebruik intussen “Bestelling #79214”, “SKU ALRC02” of “Bestelrapport oktober 2026”.'));
+      'I did not understand that. I look up fixed things: “Order #79214”, “SKU ALRC02”, “Order report for October 2026”, “Stock report”.',
+      'Dat begrijp ik niet. Ik zoek vaste dingen op: “Bestelling #79214”, “SKU ALRC02”, “Bestelrapport oktober 2026”, “Voorraadrapport”.'));
     return reply(office
       ? say('Try “Order #79214”, “Stock for SKU ALRC02”, “Order report for October 2026” or “Summarize the latest conversation”.', 'Probeer “Bestelling #79214”, “Voorraad voor SKU ALRC02”, “Bestelrapport oktober 2026” of “Vat het laatste gesprek samen”.')
       : say('Try “Order #79214”, “Stock for SKU ALRC02” or “Stock report”.', 'Probeer “Bestelling #79214”, “Voorraad voor SKU ALRC02” of “Voorraadrapport”.'));

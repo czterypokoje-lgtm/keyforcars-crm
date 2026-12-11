@@ -10,10 +10,32 @@ const G = R.map((pattern) => [...pattern].reverse().join(''));
 /** Which of L/G encodes digits 2–7, chosen by the first digit. */
 const PARITY = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
 
+/**
+ * The GS1 check digit, one rule behind EAN-8, UPC-A, EAN-13 and GTIN-14:
+ * weights 3 and 1 alternating from the right, so the length decides where the
+ * 3s fall. The last digit must equal 10 minus the weighted sum, mod 10.
+ */
+export function gs1Valid(code: string): boolean {
+  if (!/^\d{2,}$/.test(code)) return false;
+  const digits = [...code].map(Number);
+  const check = digits.pop()!;
+  const sum = digits.reduce((total, digit, index) => total + digit * ((digits.length - index) % 2 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
+
 export function ean13Valid(code: string): boolean {
-  if (!/^\d{13}$/.test(code)) return false;
-  const sum = [...code.slice(0, 12)].reduce((total, digit, index) => total + Number(digit) * (index % 2 ? 3 : 1), 0);
-  return (10 - (sum % 10)) % 10 === Number(code[12]);
+  return /^\d{13}$/.test(code) && gs1Valid(code);
+}
+
+/**
+ * A code that was misread. Only digits and one of the four GS1 lengths
+ * (EAN-8, UPC-A, EAN-13, GTIN-14) means a product barcode, and then the check
+ * digit must hold: a blurred stripe pattern that decodes as 13 digits almost
+ * never passes it. Such a code must not be learned for an article nor counted.
+ * Anything else (our own KFC-1-2703, a 6-digit SKU, a link) is not judged here.
+ */
+export function misreadBarcode(code: string): boolean {
+  return [8, 12, 13, 14].includes(code.length) && /^\d+$/.test(code) && !gs1Valid(code);
 }
 
 /** The 95 modules ('1' bar, '0' space), guards included; null for anything that is not a valid EAN-13. */

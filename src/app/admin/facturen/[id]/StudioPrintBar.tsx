@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { ArrowLeft, Mail, Pencil, Printer, Trash2 } from 'lucide-react';
+import { ArrowLeft, Mail, Pencil, Printer, Trash2, Undo2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -28,7 +28,15 @@ const STATUS_LABEL: Record<Status, string> = {
  * surface because the sheet page is deliberately light whatever the CRM theme
  * is, and token-coloured buttons need a matching ground to stay readable.
  */
-export default function StudioPrintBar({ invoiceId, status, clientEmail }: { invoiceId: string; status: Status; clientEmail?: string | null }) {
+export default function StudioPrintBar({ invoiceId, status, clientEmail, canCredit = false, credited = false }: {
+  invoiceId: string;
+  status: Status;
+  clientEmail?: string | null;
+  /** Office, and this invoice is issued and not yet credited. */
+  canCredit?: boolean;
+  /** A creditfactuur already reverses this one: nothing about it changes any more. */
+  credited?: boolean;
+}) {
   const router = useRouter();
   const { t } = usePreviewLanguage();
   const [current, setCurrent] = useState<Status>(status);
@@ -37,6 +45,18 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail }: { inv
   const [deleting, setDeleting] = useState(false);
   const [mailing, setMailing] = useState(false);
   const [mailed, setMailed] = useState('');
+  const [crediting, setCrediting] = useState(false);
+
+  /* Reverse an issued factuur with a second document; the server refuses a second one. */
+  async function makeCredit() {
+    if (!confirm('Een creditfactuur maken voor deze factuur? Dit boekt het hele bedrag terug.')) return;
+    setCrediting(true); setError('');
+    const response = await fetch(`/api/admin/invoices/${invoiceId}/credit`, { method: 'POST' }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    if (!response || !response.ok) { setError(body?.error ?? 'Creditfactuur maken mislukt.'); setCrediting(false); return; }
+    router.push(`/admin/facturen/${body.id}`);
+    router.refresh();
+  }
 
   /* The PDF goes out from the CRM through Resend; a concept becomes "verzonden". */
   async function sendByMail() {
@@ -103,18 +123,23 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail }: { inv
         <div className="flex flex-wrap items-center gap-2">
           {error && <span className="text-destructive text-xs">{error}</span>}
           {mailed && <span className="text-muted-foreground text-xs">{mailed}</span>}
-          <Select value={current} disabled={saving} onValueChange={(value) => void changeStatus(value as Status)}>
-            <SelectTrigger size="sm" className="w-36" aria-label="Status">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {(Object.keys(STATUS_LABEL) as Status[]).map((option) => (
-                  <SelectItem key={option} value={option}>{t(STATUS_LABEL[option])}</SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {credited ? (
+            /* Gecrediteerd: de status staat vast, de creditfactuur doet het werk. */
+            <span className="text-muted-foreground text-xs">{t('Gecrediteerd')}</span>
+          ) : (
+            <Select value={current} disabled={saving} onValueChange={(value) => void changeStatus(value as Status)}>
+              <SelectTrigger size="sm" className="w-36" aria-label="Status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {(Object.keys(STATUS_LABEL) as Status[]).map((option) => (
+                    <SelectItem key={option} value={option}>{t(STATUS_LABEL[option])}</SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
           <Button variant="outline" size="sm" asChild>
             <Link href={`/admin/facturen/${invoiceId}/bewerken`}><Pencil data-icon="inline-start" />{t('Bewerken')}</Link>
           </Button>
@@ -124,6 +149,11 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail }: { inv
           <Button size="sm" variant="outline" disabled={mailing || !clientEmail} title={clientEmail ? `Stuur de pdf naar ${clientEmail}` : 'Geen e-mailadres op de factuur'} onClick={() => void sendByMail()}>
             <Mail data-icon="inline-start" />{mailing ? 'Versturen…' : 'E-mail sturen'}
           </Button>
+          {canCredit && (
+            <Button variant="outline" size="sm" disabled={crediting} title="Draai deze factuur terug met een creditfactuur" onClick={() => void makeCredit()}>
+              <Undo2 data-icon="inline-start" />{t(crediting ? 'Creditfactuur maken…' : 'Creditfactuur maken')}
+            </Button>
+          )}
           {current === 'concept' && (
             <Button
               variant="outline"

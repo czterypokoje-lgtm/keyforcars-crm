@@ -9,7 +9,7 @@ import { invoiceDay, invoiceDueDate, invoiceDueDay, invoiceToday, PAYMENT_REMIND
 
 export interface InvoiceRow {
   id: string;
-  invoice_number: string;
+  invoice_number: string | null;
   issue_date: string;
   due_date?: string | null;
   client_name: string;

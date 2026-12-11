@@ -1,3 +1,4 @@
+import { misreadBarcode } from './ean13.ts';
 import type { StockArticle, StockBin } from '@/lib/keyforcarsStock';
 
 /**
@@ -30,11 +31,34 @@ export function trustedUnknownCode(code: DecodedCode, normalised: string) {
   const lines = code.lines ?? 0;
   // A web link (the QR on our shelf labels points to the shop) names no stock code: the label's barcode counts it.
   if (/^HTTPS?:\/\//.test(normalised)) return false;
+  // A product barcode whose GS1 check digit fails was misread, whatever format it came from.
+  // (UPC-E's 8 digits carry the check digit of the UPC-A they expand to, so that rule does not apply.)
+  if (code.format !== 'UPCE' && misreadBarcode(normalised)) return false;
   if (code.format === 'QRCode' || code.format === 'MicroQRCode' || code.format === 'DataMatrix') return true;
   if (['EAN13', 'EAN8', 'UPCA', 'UPCE'].includes(code.format)) return lines >= 3 && /^\d{8,14}$/.test(normalised);
   if (code.format === 'Code128') return lines >= 5 && normalised.length >= 6;
   return false;
 }
+/**
+ * Hand terminal (keyboard wedge) in a search box: it types the whole barcode
+ * in a few milliseconds and usually ends with Enter, CR, LF or Tab. That burst
+ * is a scan, not a person typing, so the box may look the code up and empty
+ * itself for the next scan; a person's query is left alone. Feed every input
+ * event through `wedgeTyping`, and the raw value through `stripScanSuffix`
+ * first so a terminal's suffix never lands in the query.
+ */
+export const WEDGE_GAP_MS = 40;
+export const WEDGE_MIN_CHARS = 4;
+
+export function stripScanSuffix(value: string) {
+  return value.replace(/[\r\n\t]+/g, '');
+}
+
+export function wedgeTyping(state: { at: number; run: number }, raw: string, now: number) {
+  const run = raw ? (now - state.at <= WEDGE_GAP_MS ? state.run + 1 : 1) : 0;
+  return { at: now, run, wedge: /[\r\n\t]/.test(raw) || run >= WEDGE_MIN_CHARS };
+}
+
 export interface PhotoScan { name: string; hash: string; codes: DecodedCode[]; error?: string; ms: number }
 
 export type PhotoStatus = 'ok' | 'empty' | 'error' | 'duplicate' | 'counted-before';
@@ -67,7 +91,20 @@ export function normaliseCode(value: string) {
   if (link) {
     try { code = decodeURIComponent(link[1]); } catch { code = link[1]; }
   }
-  return code.toUpperCase().replace(/^H(?=FC-[123]-\d+$)/, 'K');
+  return gtin(code.toUpperCase().replace(/^H(?=FC-[123]-\d+$)/, 'K'));
+}
+
+/**
+ * One spelling for a product barcode: a UPC-A (12 digits, what a US-made part
+ * carries and what many scanners send for it) is the EAN-13 with a leading 0,
+ * and a GTIN-14 with indicator 0 is that EAN-13 too. The camera, a hand
+ * terminal and a learned barcode must all land on the same 13 digits, or the
+ * same product scans as "unknown" on one device and known on another.
+ */
+export function gtin(value: string) {
+  if (/^\d{12}$/.test(value)) return '0' + value;
+  if (/^0\d{13}$/.test(value)) return value.slice(1);
+  return value;
 }
 
 /**
@@ -89,7 +126,8 @@ export function articleIndex(articles: StockArticle[], barcodes: Record<string, 
   for (const key of ambiguous) index.delete(key);
   const known = new Set(articles.map((article) => article.id));
   for (const [barcode, id] of Object.entries(barcodes)) {
-    const key = barcode.trim().toUpperCase();
+    // Learned as 12 or 13 digits: indexed under the one spelling a scan is normalised to.
+    const key = gtin(barcode.trim().toUpperCase());
     if (key && known.has(id) && !index.has(key) && !ambiguous.has(key)) index.set(key, id);
   }
   return index;

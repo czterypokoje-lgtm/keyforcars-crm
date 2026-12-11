@@ -45,6 +45,7 @@ const TABLE = [
   ['/api/woo/orders', true],
   ['/api/woo/keyforcars.nl/form', true], // site forms (Contact Form 7), secret-checked in the route
   ['/api/cron/kfc-reconcile', true],
+  ['/api/health', true], // public health check, no login
   ['/api/agent/workshop', true],
   ['/api/webhooks/resend', true],
   ['/vendor/zxing_reader.wasm', true],

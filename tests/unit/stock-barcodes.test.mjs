@@ -48,3 +48,55 @@ test('a shop link in a label QR is not an unknown code', async () => {
   assert.equal(trustedUnknownCode({ text: url, format: 'QRCode', lines: 0 }, normaliseCode(url)), false);
   assert.equal(trustedUnknownCode({ text: 'XYZ123', format: 'QRCode', lines: 0 }, 'XYZ123'), true);
 });
+
+test('UPC-A, EAN-13 and GTIN-14 of one product are one barcode', async () => {
+  const { gtin, normaliseCode } = await import('../../src/lib/stockBulkCount.ts');
+  assert.equal(gtin('012345678905'), '0012345678905');
+  assert.equal(gtin('00012345678905'), '0012345678905');
+  assert.equal(gtin('8712345678906'), '8712345678906');
+  assert.equal(gtin('KFC-1-2703'), 'KFC-1-2703');
+  assert.equal(normaliseCode(' 012345678905 '), '0012345678905');
+  const index = articleIndex(ARTICLES, { '0012345678905': 'KFC-1-2' });
+  assert.equal(index.get(normaliseCode('012345678905')), 'KFC-1-2', 'a hand terminal sending 12 digits finds the article learned with 13');
+});
+
+test('a barcode whose check digit fails is never trusted: not counted, not offered to bind', async () => {
+  const { trustedUnknownCode, normaliseCode } = await import('../../src/lib/stockBulkCount.ts');
+  const bad = '8712345678907'; // one digit off: a blurred read, not a product
+  assert.equal(trustedUnknownCode({ text: bad, format: 'EAN13', lines: 9 }, normaliseCode(bad)), false, 'however many scan lines agreed');
+  assert.equal(trustedUnknownCode({ text: bad, format: 'QRCode', lines: 0 }, normaliseCode(bad)), false, 'also out of a QR code');
+  assert.equal(trustedUnknownCode({ text: bad, format: 'Code128', lines: 7 }, normaliseCode(bad)), false);
+  assert.equal(trustedUnknownCode({ text: EAN, format: 'EAN13', lines: 3 }, normaliseCode(EAN)), true, 'the real barcode still counts');
+  // A UPC-A read as 12 digits is the same barcode, and is judged on its own check digit.
+  assert.equal(trustedUnknownCode({ text: '012345678905', format: 'EAN13', lines: 3 }, normaliseCode('012345678905')), true);
+  assert.equal(trustedUnknownCode({ text: '012345678906', format: 'EAN13', lines: 3 }, normaliseCode('012345678906')), false);
+  // Our own label codes are not GS1 numbers and keep working.
+  assert.equal(trustedUnknownCode({ text: 'KFC-1-2703', format: 'Code39', lines: 3 }, 'KFC-1-2703'), false, 'Code 39 was never trusted on its own');
+  assert.equal(trustedUnknownCode({ text: 'KFC-1-2703', format: 'QRCode', lines: 0 }, 'KFC-1-2703'), true);
+});
+
+test('a photo with a misread barcode counts nothing', async () => {
+  const scan = { name: 'foto.jpg', hash: 'h2', ms: 1, codes: [{ text: '8712345678907', format: 'EAN13', lines: 6 }] };
+  const tally = tallyPhoto(scan, articleIndex(ARTICLES));
+  assert.equal(tally.unknown.size, 0);
+  assert.equal(tally.status, 'empty');
+});
+
+test('hand terminal: a burst of characters is a scan, a person typing is not', async () => {
+  const { wedgeTyping, stripScanSuffix, WEDGE_GAP_MS } = await import('../../src/lib/stockBulkCount.ts');
+  /** Types `text` with `gap` ms between characters; returns the state after the last one. */
+  const type = (text, gap) => [...text].reduce(({ state, now }, character, index) => {
+    const next = wedgeTyping(state, text.slice(0, index + 1), now);
+    return { state: next, now: now + gap };
+  }, { state: { at: 0, run: 0 }, now: 1000 }).state;
+
+  assert.equal(type('8712345678906', 8).wedge, true, 'a terminal types the whole barcode in milliseconds');
+  assert.equal(type('ALRK', 8).wedge, true);
+  assert.equal(type('8712345678906', WEDGE_GAP_MS + 60).wedge, false, 'a person typing keeps their query');
+  assert.equal(type('ALR', 8).wedge, false, 'three fast characters are not yet a scan');
+  // A terminal configured with a suffix gives it away at once, however slowly it arrives.
+  assert.equal(wedgeTyping({ at: 0, run: 0 }, 'ALRK03\r', 99_999).wedge, true);
+  assert.equal(stripScanSuffix('ALRK03\r\n'), 'ALRK03');
+  assert.equal(stripScanSuffix('8712345678906\t'), '8712345678906');
+  assert.equal(wedgeTyping({ at: 1000, run: 9 }, '', 1001).run, 0, 'an emptied box starts a new burst');
+});

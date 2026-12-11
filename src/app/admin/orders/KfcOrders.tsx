@@ -44,7 +44,22 @@ function Filter({ on, href, children }: { on: boolean; href: string; children: R
   return <Button asChild size="sm" variant={on ? 'default' : 'ghost'}><Link href={href}>{children}</Link></Button>;
 }
 
-type Row = SampleOrder & { id?: string; fulfilment?: Fulfilment; note?: string | null };
+type Row = SampleOrder & { id?: string; fulfilment?: Fulfilment; note?: string | null; unlinked?: boolean };
+
+/**
+ * A line whose SKU is in no kfc_articles row (article_code null). The ship
+ * rule (0138) lets such a line ship without a stock move, so nothing stops
+ * it later: the warehouse has to see it here, before picking.
+ */
+const UnlinkedBadge = () => (
+  <Badge
+    variant="outline"
+    className="border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+    title="Een regel heeft geen artikel in het CRM (SKU onbekend). Die regel wordt verzonden zonder voorraadafboeking: koppel de SKU eerst in Webshop-sync → Koppelingen."
+  >
+    <PreviewText>Niet gekoppeld artikel</PreviewText>
+  </Badge>
+);
 
 export default async function KfcOrders({ shop, status, q, requestedPage, canImport = false, canImportOwn = false }: { shop?: string; status?: string; q?: string; requestedPage?: string; canImport?: boolean; canImportOwn?: boolean }) {
   const dispatched = status === 'dispatched';
@@ -62,6 +77,7 @@ export default async function KfcOrders({ shop, status, q, requestedPage, canImp
     total = result.total;
     shown = result.orders.map((o) => ({
       id: o.id, fulfilment: o.fulfilment, number: o.number, shop: o.shop as SampleOrder['shop'], created: o.created_at,
+      unlinked: o.lines.some((l) => !l.article_code && l.state !== 'cancelled' && l.quantity > 0),
       status: (o.status in STATUS ? o.status : 'cancelled') as OrderStatus, country: o.country ?? '', note: o.note ?? null,
       shippingIncl: o.shipping_incl_cents, totalIncl: o.total_incl_cents, totalExcl: o.total_excl_cents,
       lines: o.lines.map((l) => ({ sku: l.sku, name: l.name, image: '', quantity: l.quantity, unitIncl: l.unit_incl_cents ?? 0 })),
@@ -144,7 +160,7 @@ export default async function KfcOrders({ shop, status, q, requestedPage, canImp
                 <div className="text-xs">
                   {order.lines.map((line) => <div key={line.sku} className="truncate">{line.quantity} × <span className="font-medium">{line.sku}</span> <span className="text-muted-foreground"><PreviewProductName sku={line.sku} limit={40}>{line.name}</PreviewProductName></span></div>)}
                 </div>
-                <div className="flex flex-wrap gap-1 pt-0.5"><Badge variant="outline" className={STATUS[order.status].className}><PreviewText>{STATUS[order.status].label}</PreviewText></Badge>{order.fulfilment && order.fulfilment !== 'external' && <FulfilmentBadge value={order.fulfilment} />}</div>
+                <div className="flex flex-wrap gap-1 pt-0.5"><Badge variant="outline" className={STATUS[order.status].className}><PreviewText>{STATUS[order.status].label}</PreviewText></Badge>{order.fulfilment && order.fulfilment !== 'external' && <FulfilmentBadge value={order.fulfilment} />}{order.unlinked && <UnlinkedBadge />}</div>
               </li>
             ))}
           </ul>
@@ -179,7 +195,7 @@ export default async function KfcOrders({ shop, status, q, requestedPage, canImp
                   <TableCell>{order.country}</TableCell>
                   <TableCell className="text-muted-foreground max-w-[18rem] truncate" title={order.note ?? ''}>{snippet(order.note) || '—'}</TableCell>
                   <TableCell className="text-right tabular-nums">{MONEY.format(order.totalExcl / 100)}</TableCell>
-                  <TableCell className="space-x-1 whitespace-nowrap"><Badge variant="outline" className={STATUS[order.status].className}><PreviewText>{STATUS[order.status].label}</PreviewText></Badge>{order.fulfilment && order.fulfilment !== 'external' && <FulfilmentBadge value={order.fulfilment} />}</TableCell>
+                  <TableCell className="space-x-1 whitespace-nowrap"><Badge variant="outline" className={STATUS[order.status].className}><PreviewText>{STATUS[order.status].label}</PreviewText></Badge>{order.fulfilment && order.fulfilment !== 'external' && <FulfilmentBadge value={order.fulfilment} />}{order.unlinked && <UnlinkedBadge />}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

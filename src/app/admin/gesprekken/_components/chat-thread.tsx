@@ -4,7 +4,7 @@ import { PreviewText } from '@/app/admin/PreviewLanguage';
 import * as React from 'react';
 import Link from 'next/link';
 import { cn } from 'cn';
-import { ArrowLeft, Copy, ExternalLink, MessageCircle, MoreHorizontal, PhoneCall, Send, UserRound } from 'lucide-react';
+import { ArrowLeft, Copy, ExternalLink, MessageCircle, MoreHorizontal, Package, PhoneCall, Send, UserRound } from 'lucide-react';
 
 import { Avatar, AvatarBadge, AvatarFallback } from '@/components/ui/avatar';
 import { Bubble, BubbleContent, BubbleGroup } from '@/components/ui/bubble';
@@ -42,6 +42,8 @@ export function ChatThread({ conversation, showBackButton, onBack, onOpenContact
   const wa = waLink(conversation.phone, `Goedendag${conversation.lead?.name ? ` ${conversation.lead.name.split(' ')[0]}` : ''}, hier ${BRAND.name}. `);
 
   const phoneCall = conversation.channel === 'phone';
+  /* What identifies this customer in the lead list; an e-mail or form thread has no number. */
+  const leadSearch = conversation.phone || conversation.thread?.email || conversation.lead?.name || '';
   const [expanded,setExpanded] = React.useState(false);
   /* The summary starts folded: the messages are what the office reads; it opens on demand and never takes more than a third of the pane. */
   const [showSummary, setShowSummary] = React.useState(false);
@@ -83,6 +85,14 @@ export function ChatThread({ conversation, showBackButton, onBack, onOpenContact
                 <TooltipContent>WhatsApp</TooltipContent>
               </Tooltip>
             )}
+            {/* The orders are what an answer about a parcel needs, so the panel
+                gets a button of its own instead of hiding in the menu. */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label={t('Klant en bestellingen')} onClick={onOpenContact}><Package /></Button>
+              </TooltipTrigger>
+              <TooltipContent>{t('Klant en bestellingen')}</TooltipContent>
+            </Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-sm" aria-label={t('Meer acties')}>
@@ -105,7 +115,9 @@ export function ChatThread({ conversation, showBackButton, onBack, onOpenContact
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
                   <DropdownMenuItem asChild>
-                    <Link href={conversation.lead ? `/admin/leads/lijst?q=${encodeURIComponent(conversation.phone ?? '')}&dagen=all` : `/admin/leads/lijst?q=${encodeURIComponent(conversation.phone ?? '')}&dagen=all`}>
+                    {/* The term, not always the number: an e-mail or form thread has no phone,
+                        and `?q=` empty opened the whole list instead of this customer. */}
+                    <Link href={`/admin/leads/lijst?q=${encodeURIComponent(leadSearch)}&dagen=all`}>
                       <ExternalLink />
                       {conversation.lead ? t('Lead openen') : t('Zoek in leads')}
                     </Link>

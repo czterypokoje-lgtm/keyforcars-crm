@@ -29,27 +29,47 @@ const TOUCH = 'h-11 text-base sm:h-9 sm:text-sm';
 type CatalogItem = { tracking?: string; cost?: string; id: string; name: string; sku: string };
 type DraftLine = { article: string; label: string; quantity: string; cost: string };
 type SupplierOption = { id: string; name: string; terms_days: number; lead_time_days: number | null; active: boolean; city: string | null };
+/** One difference found at receipt (0158); mirrors ReceiptDeviation in kfcInventory.ts. */
+type Deviation = {
+  id: number; kind: 'surplus' | 'shortage'; order_id: string; supplier: string; article_code: string; name: string; sku: string;
+  expected: number; counted: number; difference: number; bin: string | null; photo: number | null;
+  note: string | null; created_at: string; by: string | null;
+};
 type SupplierPrice = { price_cents: number | null; supplier_sku: string | null; min_qty: number };
 const centsToInput = (cents: number) => String(cents / 100).replace('.', ',');
 
-async function post(body: unknown): Promise<string | null> {
+type Reply = { ok: boolean; error?: string; message?: string };
+
+async function post(body: unknown): Promise<Reply> {
   const response = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
-  if (response?.ok) return null;
-  return (await response?.json().catch(() => null))?.error ?? 'Opslaan mislukt.';
+  const data = (await response?.json().catch(() => null)) as Reply | null;
+  if (response?.ok) return { ok: true, message: data?.message };
+  return { ok: false, error: data?.error ?? 'Opslaan mislukt.' };
 }
 
 export default function Inkoop({ orders, canEdit, initialSupplier = '' }: { orders: PurchaseOrder[]; canEdit: boolean; initialSupplier?: string }) {
   const router = useRouter();
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
+  // Open receipt deviations (0158). Office only; the API refuses anyone else, so the list stays empty there.
+  const [deviations, setDeviations] = useState<Deviation[]>([]);
+  const loadDeviations = () => {
+    if (!canEdit) return Promise.resolve();
+    return fetch(`${api}?deviations=1`).then((r) => (r.ok ? r.json() : { deviations: [] }))
+      .then((body: { deviations?: Deviation[] }) => setDeviations(body.deviations ?? [])).catch(() => undefined);
+  };
+  useEffect(() => { void loadDeviations(); }, [canEdit]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function run(key: string, body: unknown) {
-    setBusy(key); setError('');
-    const problem = await post(body);
+  async function run(key: string, body: unknown): Promise<Reply> {
+    setBusy(key); setError(''); setNotice('');
+    const result = await post(body);
     setBusy('');
-    if (problem) { setError(problem); return false; }
+    if (!result.ok) { setError(result.error ?? 'Opslaan mislukt.'); return result; }
+    if (result.message) setNotice(result.message);
+    void loadDeviations();
     router.refresh();
-    return true;
+    return result;
   }
 
   const open = orders.filter((o) => o.status === 'draft' || o.status === 'ordered');
@@ -59,9 +79,13 @@ export default function Inkoop({ orders, canEdit, initialSupplier = '' }: { orde
   return (
     <div className="flex flex-col gap-6">
       {error && <p role="alert" className="text-destructive text-sm"><PreviewText>{error}</PreviewText></p>}
+      {notice && <p role="status" className="text-sm font-medium"><PreviewText>{notice}</PreviewText></p>}
       {canEdit && <NewOrder initialSupplier={initialSupplier} onSaved={() => router.refresh()} />}
+      {canEdit && deviations.length > 0 && <Deviations rows={deviations} busy={busy} run={run} />}
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold">Open <span className="text-muted-foreground font-normal">· {open.length}</span></h2>
+        <h2 className="text-lg font-semibold">Open <span className="text-muted-foreground font-normal">· {open.length}</span>
+          {deviations.length > 0 && <Badge variant="destructive" className="ml-2">{deviations.length} <PreviewText>{deviations.length === 1 ? 'afwijking' : 'afwijkingen'}</PreviewText></Badge>}
+        </h2>
         {open.length === 0
           ? <p className="text-muted-foreground rounded-lg border border-dashed px-4 py-8 text-center text-sm"><PreviewText>{"Niets besteld. Het bestelvoorstel onder Voorraad opent hier een concept."}</PreviewText></p>
           : open.map((order) => <Order key={order.id} order={order} canEdit={canEdit} office={canEdit} busy={busy} run={run} />)}
@@ -88,7 +112,7 @@ async function toBase64(file: File): Promise<string> {
  * Supplier invoice number and the invoice/receipt itself (0111). Editable on every
  * order, closed ones too: the paperwork often arrives after the goods.
  */
-function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office: boolean; busy: string; run: (key: string, body: unknown) => Promise<boolean> }) {
+function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office: boolean; busy: string; run: (key: string, body: unknown) => Promise<Reply> }) {
   const { t } = usePreviewLanguage();
   const [ref, setRef] = useState(order.invoice_ref ?? '');
   const [problem, setProblem] = useState('');
@@ -120,7 +144,7 @@ function InvoiceBox({ order, office, busy, run }: { order: PurchaseOrder; office
 }
 
 /** Cancelling a draft used to fire on the first tap; now it asks first. */
-function CancelDraft({ order, busy, run }: { order: PurchaseOrder; busy: boolean; run: (key: string, body: unknown) => Promise<boolean> }) {
+function CancelDraft({ order, busy, run }: { order: PurchaseOrder; busy: boolean; run: (key: string, body: unknown) => Promise<Reply> }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -156,17 +180,18 @@ function CloseShort({ order }: { order: PurchaseOrder }) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState('');
-  const rest = order.lines.reduce((sum, line) => sum + Math.max(line.quantity - line.received, 0), 0);
-  const received = order.lines.reduce((sum, line) => sum + line.received, 0);
+  // Office only, so the quantities are never stripped here (0158); ?? 0 keeps the types honest.
+  const rest = order.lines.reduce((sum, line) => sum + Math.max((line.quantity ?? 0) - (line.received ?? 0), 0), 0);
+  const received = order.lines.reduce((sum, line) => sum + (line.received ?? 0), 0);
   // Posts directly (not via run) so a refusal shows inside the dialog, next to the reason.
 
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
     if (!reason.trim()) { setProblem(t('Geef een reden voor het afsluiten.')); return; }
     setSaving(true); setProblem('');
-    const error = await post({ action: 'close', id: order.id, reason: reason.trim() });
+    const { ok, error } = await post({ action: 'close', id: order.id, reason: reason.trim() });
     setSaving(false);
-    if (error) { setProblem(error); return; }
+    if (!ok) { setProblem(error ?? 'Opslaan mislukt.'); return; }
     setOpen(false); setReason('');
     router.refresh();
   }
@@ -201,7 +226,7 @@ function CloseShort({ order }: { order: PurchaseOrder }) {
                   <TableCell className="max-w-40 truncate"><PreviewProductName sku={line.sku}>{line.name}</PreviewProductName></TableCell>
                   <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
                   <TableCell className="text-right tabular-nums">{line.received}</TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{Math.max(line.quantity - line.received, 0)}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{Math.max((line.quantity ?? 0) - (line.received ?? 0), 0)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -223,7 +248,7 @@ function CloseShort({ order }: { order: PurchaseOrder }) {
   );
 }
 
-function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; canEdit: boolean; office: boolean; busy: string; run: (key: string, body: unknown) => Promise<boolean> }) {
+function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; canEdit: boolean; office: boolean; busy: string; run: (key: string, body: unknown) => Promise<Reply> }) {
   const { english, t } = usePreviewLanguage();
   const day = new Intl.DateTimeFormat(english ? 'en-GB' : 'nl-NL', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Europe/Amsterdam' });
   const [label, variant] = STATUS[order.status];
@@ -233,6 +258,12 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
   const receiptKeys = useRef(new Map<string,{fingerprint:string;id:string}>());
   const [photoError,setPhotoError] = useState('');
   const showCost = order.lines.some((l) => l.unit_cost_cents !== null);
+  /*
+   * Blind receiving (0158). The server strips quantity, received and cost for a
+   * warehouse user while the setting is on, so a null quantity *is* the signal:
+   * this person counts what is in the box and never sees what was expected.
+   */
+  const blind = order.lines.some((l) => l.quantity === null);
 
   return (
     <Card id={'purchase-'+order.id}>
@@ -266,31 +297,33 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
           <TableHeader>
             <TableRow>
               <TableHead><PreviewText>{"Artikel"}</PreviewText></TableHead><TableHead>SKU</TableHead>
-              <TableHead className="text-right"><PreviewText>{"Besteld"}</PreviewText></TableHead><TableHead className="text-right"><PreviewText>{"Ontvangen"}</PreviewText></TableHead><TableHead className="text-right">Open</TableHead>
-              {showCost && <TableHead className="text-right"><PreviewText>{"Inkoopprijs"}</PreviewText></TableHead>}
+              {!blind && <><TableHead className="text-right"><PreviewText>{"Besteld"}</PreviewText></TableHead><TableHead className="text-right"><PreviewText>{"Ontvangen"}</PreviewText></TableHead><TableHead className="text-right">Open</TableHead></>}
+              {showCost && !blind && <TableHead className="text-right"><PreviewText>{"Inkoopprijs"}</PreviewText></TableHead>}
               {order.status === 'ordered' && <TableHead><PreviewText>{"Ontvangst boeken"}</PreviewText></TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {order.lines.map((line) => {
-              const openQty = line.quantity - line.received;
+              const openQty = (line.quantity ?? 0) - (line.received ?? 0);
               const draft = receiving[line.id] ?? { quantity: '', shelf: '', box: '' };
               const key = `${order.id}/${line.id}`;
               return (
                 <TableRow key={line.id}>
                   <TableCell className="max-w-72 truncate font-medium"><PreviewProductName sku={line.sku}>{line.name}</PreviewProductName>{line.photos.map((id,index) => <a key={id} className="block underline" href={api+'?receiptPhoto='+id} target="_blank" rel="noreferrer">{t('Productfoto')} {index+1}</a>)}</TableCell>
                   <TableCell>{line.sku}</TableCell>
-                  <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
-                  <TableCell className="text-right tabular-nums">{line.received}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {order.status === 'closed' && openQty > 0
-                      ? <span className="text-muted-foreground" title={t('Komt niet meer: order afgesloten')}>0 <span className="text-xs">({openQty} {t('komt niet')})</span></span>
-                      : openQty}
-                  </TableCell>
-                  {showCost && <TableCell className="text-right tabular-nums">{line.unit_cost_cents === null ? '—' : MONEY.format(line.unit_cost_cents / 100)}</TableCell>}
+                  {!blind && <>
+                    <TableCell className="text-right tabular-nums">{line.quantity}</TableCell>
+                    <TableCell className="text-right tabular-nums">{line.received}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {order.status === 'closed' && openQty > 0
+                        ? <span className="text-muted-foreground" title={t('Komt niet meer: order afgesloten')}>0 <span className="text-xs">({openQty} {t('komt niet')})</span></span>
+                        : openQty}
+                    </TableCell>
+                  </>}
+                  {showCost && !blind && <TableCell className="text-right tabular-nums">{line.unit_cost_cents === null ? '—' : MONEY.format(line.unit_cost_cents / 100)}</TableCell>}
                   {order.status === 'ordered' && (
                     <TableCell>
-                      {openQty > 0 ? (
+                      {blind || openQty > 0 ? (
                         <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
                           e.preventDefault();
                           const form = e.currentTarget;
@@ -299,15 +332,18 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
                           if (file instanceof File && file.size > 2097152) { setPhotoError(t('Maximaal 2 MB')); return; }
                           try {
                             const image = file instanceof File && file.size ? await toBase64(file) : null;
-                            const payload = { action:'receive', line:line.id, quantity:Number(draft.quantity), shelf:draft.shelf, box:draft.box, scan:String(values.get('scan') || '').trim(), photo:image, mime:image && file instanceof File ? file.type : null };
-                            const fingerprint = JSON.stringify([line.received,payload]);
+                            const payload = { action:'receive', line:line.id, quantity:Number(draft.quantity), shelf:draft.shelf, box:draft.box, scan:String(values.get('scan') || '').trim(), photo:image, mime:image && file instanceof File ? file.type : null, all_in:values.get('all_in') === 'on' };
+                            // One key per attempt: a retry of the same form reuses it (books once),
+                            // a next receipt mints a new one (the entry is dropped on success).
+                            const fingerprint = JSON.stringify(payload);
                             let receipt = receiptKeys.current.get(line.id);
                             if (receipt?.fingerprint !== fingerprint) {
                               receipt = { fingerprint, id:crypto.randomUUID() };
                               receiptKeys.current.set(line.id,receipt);
                             }
                             setPhotoError('');
-                            if (await run(key,{...payload,key:receipt.id})) {
+                            if ((await run(key,{...payload,key:receipt.id})).ok) {
+                              receiptKeys.current.delete(line.id);
                               form.reset();
                               field(line.id,'quantity','');
                             }
@@ -316,9 +352,17 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
                           <Input className="w-36" name="scan" maxLength={80} placeholder={t("Barcode / artikelcode")} aria-label={t("Barcode / artikelcode")} />
                           <label className="text-xs">{t('Productfoto')} <input type="file" name="photo" accept="image/jpeg,image/png" /></label>
                           {photoError && <span role="alert">{photoError}</span>}
-                          <Input className="w-20" type="number" required min={1} max={openQty} placeholder={String(openQty)} value={draft.quantity} onChange={(e) => field(line.id, 'quantity', e.target.value)} />
+                          {blind
+                            ? <Input className="w-28" type="number" required min={0} max={100000} placeholder={t('Geteld aantal')} aria-label={t('Geteld aantal')} value={draft.quantity} onChange={(e) => field(line.id, 'quantity', e.target.value)} />
+                            : <Input className="w-20" type="number" required min={1} max={openQty} placeholder={String(openQty)} value={draft.quantity} onChange={(e) => field(line.id, 'quantity', e.target.value)} />}
                           <Input className="w-28" placeholder={t("Stelling")} required value={draft.shelf} onChange={(e) => field(line.id, 'shelf', e.target.value.toUpperCase())} />
                           <Input className="w-24" placeholder={t("Bak")} required value={draft.box} onChange={(e) => field(line.id, 'box', e.target.value.toUpperCase())} />
+                          {blind && (
+                            <label className="flex items-center gap-2 text-sm">
+                              <input type="checkbox" name="all_in" className="size-4" />
+                              <PreviewText>{"Alles van deze regel is binnen"}</PreviewText>
+                            </label>
+                          )}
                           <Button size="sm" disabled={busy === key}><PreviewText>{"Ontvangen"}</PreviewText></Button>
                         </form>
                       ) : <span className="text-muted-foreground text-sm"><PreviewText>{"compleet"}</PreviewText></span>}
@@ -327,6 +371,82 @@ function Order({ order, canEdit, office, busy, run }: { order: PurchaseOrder; ca
                 </TableRow>
               );
             })}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Deviations found at receipt (0158), office only.
+ *
+ * The warehouse counted blind and the numbers did not match; here is where the
+ * difference is settled. A surplus is in the building but not yet in stock
+ * ('accept' books it, 'return' sends it back); a shortage is reported with
+ * "alles binnen", so either the order closes short or more is still coming.
+ */
+function Deviations({ rows, busy, run }: { rows: Deviation[]; busy: string; run: (key: string, body: unknown) => Promise<Reply> }) {
+  const { english, t } = usePreviewLanguage();
+  const when = new Intl.DateTimeFormat(english ? 'en-GB' : 'nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Amsterdam' });
+  const [notes, setNotes] = useState<Record<number, string>>({});
+
+  const settle = (row: Deviation, resolution: 'accept' | 'return' | 'close_short' | 'wait') =>
+    run(`afwijking/${row.id}`, { action: 'deviation', id: row.id, resolution, note: notes[row.id] ?? '' });
+
+  return (
+    <Card className="border-destructive/40">
+      <CardHeader>
+        <CardTitle><PreviewText>{"Afwijkingen bij ontvangst"}</PreviewText> <span className="text-muted-foreground font-normal">· {rows.length}</span></CardTitle>
+        <CardDescription><PreviewText>{"Het magazijn telde wat er aankwam zonder het verwachte aantal te zien. Een teveel staat nog niet op voorraad; een tekort wacht op jouw besluit."}</PreviewText></CardDescription>
+      </CardHeader>
+      <CardContent className="p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead><PreviewText>{"Artikel"}</PreviewText></TableHead>
+              <TableHead><PreviewText>{"Order"}</PreviewText></TableHead>
+              <TableHead className="text-right"><PreviewText>{"Verwacht"}</PreviewText></TableHead>
+              <TableHead className="text-right"><PreviewText>{"Geteld"}</PreviewText></TableHead>
+              <TableHead className="text-right"><PreviewText>{"Verschil"}</PreviewText></TableHead>
+              <TableHead><PreviewText>{"Wie / wanneer"}</PreviewText></TableHead>
+              <TableHead><PreviewText>{"Afhandelen"}</PreviewText></TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.id}>
+                <TableCell className="max-w-56 font-medium">
+                  <PreviewProductName sku={row.sku}>{row.name}</PreviewProductName>
+                  <span className="text-muted-foreground block text-xs">{row.sku || row.article_code}{row.bin ? ` · ${row.bin}` : ''}</span>
+                  {row.photo !== null && <a className="block text-xs underline" href={`${api}?receiptPhoto=${row.photo}`} target="_blank" rel="noreferrer">{t('Foto bij ontvangst')}</a>}
+                </TableCell>
+                <TableCell><a className="underline underline-offset-4" href={`#purchase-${row.order_id}`}>{row.supplier}</a></TableCell>
+                <TableCell className="text-right tabular-nums">{row.expected}</TableCell>
+                <TableCell className="text-right tabular-nums">{row.counted}</TableCell>
+                <TableCell className="text-right font-medium tabular-nums">{row.difference > 0 ? `+${row.difference}` : row.difference}</TableCell>
+                <TableCell className="text-sm">{row.by ?? t('onbekend')}<span className="text-muted-foreground block text-xs">{when.format(new Date(row.created_at))}</span></TableCell>
+                <TableCell>
+                  <div className="flex flex-col gap-2">
+                    <Input className="w-56" maxLength={500} placeholder={t('Notitie (optioneel)')} aria-label={t('Notitie')}
+                      value={notes[row.id] ?? ''} onChange={(e) => setNotes((all) => ({ ...all, [row.id]: e.target.value }))} />
+                    <div className="flex flex-wrap gap-2">
+                      {row.kind === 'surplus' ? (
+                        <>
+                          <Button size="sm" disabled={busy === `afwijking/${row.id}`} onClick={() => settle(row, 'accept')}><PreviewText>{"Teveel op voorraad nemen"}</PreviewText></Button>
+                          <Button size="sm" variant="outline" disabled={busy === `afwijking/${row.id}`} onClick={() => settle(row, 'return')}><PreviewText>{"Retour naar leverancier"}</PreviewText></Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button size="sm" variant="outline" disabled={busy === `afwijking/${row.id}`} onClick={() => settle(row, 'close_short')}><PreviewText>{"Order afsluiten (rest komt niet)"}</PreviewText></Button>
+                          <Button size="sm" variant="outline" disabled={busy === `afwijking/${row.id}`} onClick={() => settle(row, 'wait')}><PreviewText>{"Rest komt later"}</PreviewText></Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       </CardContent>
@@ -421,12 +541,12 @@ function NewOrder({ onSaved, initialSupplier }: { onSaved: () => void; initialSu
     // An unreadable price used to travel as "no price" and be saved without a word (src/lib/money.ts).
     const costs = lines.map((line) => euroToCents(line.cost));
     if (costs.some((cost) => Number.isNaN(cost))) { setBusy(false); setError('Controleer de inkoopprijs: typ bijvoorbeeld 12,50.'); return; }
-    const problem = await post({
+    const saved = await post({
       action: 'create', supplier_id: supplierId, supplier: suppliers.find((s) => s.id === supplierId)?.name ?? '', expected_on: expected || null, note, invoice_ref: invoiceRef,
       lines: lines.map((line, index) => ({ article: line.article, quantity: Number(line.quantity), unit_cost_cents: costs[index] })),
     });
     setBusy(false);
-    if (problem) { setError(problem); return; }
+    if (!saved.ok) { setError(saved.error ?? 'Opslaan mislukt.'); return; }
     setSupplierId(''); setExpected(''); setNote(''); setInvoiceRef(''); setLines([]);
     onSaved();
   }

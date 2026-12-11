@@ -11,8 +11,12 @@ import { planTiles, type Tile } from '@/lib/scanTiles';
  * before it is instantiated, so a swapped file is refused instead of run.
  */
 
-/** `live`: one camera frame of the continuous count — a single fast pass, no file hash. Absent for photos. */
-export interface ScanRequest { id: number; file: Blob; maxSide: number; live?: boolean }
+/**
+ * `live`: one camera frame of the continuous count — a single fast pass, no file hash. Absent for photos.
+ * `deep`: that frame read harder (inverted codes, a second binarizer) because the fast pass found
+ * nothing for a few frames in a row. The caller decides when; see liveScanner in bulkScanPool.
+ */
+export interface ScanRequest { id: number; file: Blob; maxSide: number; live?: boolean; deep?: boolean }
 export interface ScanResponse {
   id: number;
   hash: string;
@@ -109,24 +113,32 @@ function merge(found: Detected[]) {
 /**
  * Live camera frames: the label is held up close inside the scan area, a new
  * frame follows within a second, so one binarizer without rotation is enough
- * and keeps a phone at a few frames per second.
+ * and keeps a phone at a few frames per second. A deep frame (nothing read for
+ * a few frames: blur, a dark shelf, a white-on-black label) adds the inverted
+ * read and the fixed-threshold binarizer, at roughly twice the time per frame.
  */
 const LIVE_OPTIONS = { tryHarder: true, tryRotate: false, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 16 };
 
-async function liveFrame(id: number, file: Blob, maxSide: number, started: number) {
+async function liveFrame(id: number, file: Blob, maxSide: number, deep: boolean, started: number) {
   try {
     await decoder();
     const image = await pixels(file, maxSide);
-    const results = await readBarcodes(image, { ...LIVE_OPTIONS, binarizer: 'LocalAverage', formats: [...FORMATS] });
-    scope.postMessage({ id, hash: '', ms: performance.now() - started, codes: merge(results.filter(readable).map((result) => symbolOf(result))).map(({ text, format, lines }) => ({ text, format, lines })) });
+    const options = { ...LIVE_OPTIONS, tryInvert: deep, formats: [...FORMATS] };
+    const found: Detected[] = [];
+    for (const binarizer of deep ? BINARIZERS : (['LocalAverage'] as const)) {
+      for (const result of await readBarcodes(image, { ...options, binarizer })) {
+        if (readable(result)) found.push(symbolOf(result));
+      }
+    }
+    scope.postMessage({ id, hash: '', ms: performance.now() - started, codes: merge(found).map(({ text, format, lines }) => ({ text, format, lines })) });
   } catch (error) {
     scope.postMessage({ id, hash: '', codes: [], ms: performance.now() - started, error: error instanceof Error ? error.message : 'Beeld kon niet worden gelezen.' });
   }
 }
 
-scope.onmessage = async ({ data: { id, file, maxSide, live } }) => {
+scope.onmessage = async ({ data: { id, file, maxSide, live, deep } }) => {
   const started = performance.now();
-  if (live) return liveFrame(id, file, maxSide, started);
+  if (live) return liveFrame(id, file, maxSide, Boolean(deep), started);
   let hash = '';
   try {
     [, hash] = await Promise.all([decoder(), file.arrayBuffer().then(sha256Hex)]);

@@ -28,7 +28,7 @@ export default async function BankPage({ params }: { params: Promise<{ view: str
     if (error) return <BankPreview view={view} expected={null} />;
     return <BankPreview view={view} expected={(data ?? []).map(inv => ({
       id: inv.id,
-      ref: inv.invoice_number,
+      ref: inv.invoice_number ?? '',
       customer: inv.client_name,
       dueDate: invoiceDueDate(inv.issue_date).toISOString().slice(0, 10),
       cents: Math.round(Number(inv.total) * 100),

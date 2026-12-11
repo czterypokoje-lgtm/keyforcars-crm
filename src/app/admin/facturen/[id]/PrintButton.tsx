@@ -21,15 +21,47 @@ const STATUS_LABEL: Record<Status, string> = {
  * as the back link and the print button itself. A status select on the PDF a
  * customer gets would be an interactive element nobody could click.
  */
-export default function PrintButton({ invoiceId, status }: { invoiceId: string; status: Status }) {
+export default function PrintButton({
+  invoiceId,
+  status,
+  canCredit = false,
+  credited = false,
+}: {
+  invoiceId: string;
+  status: Status;
+  /** Office, and this invoice is issued and not yet credited. */
+  canCredit?: boolean;
+  /** A creditfactuur already reverses this one: nothing about it changes any more. */
+  credited?: boolean;
+}) {
   const router = useRouter();
   const [current, setCurrent] = useState<Status>(status);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [crediting, setCrediting] = useState(false);
+
+  /* Reverse an issued factuur with a second document; the server refuses a second one. */
+  async function makeCredit() {
+    if (!confirm('Een creditfactuur maken voor deze factuur? Dit boekt het hele bedrag terug.')) return;
+    setCrediting(true);
+    setError('');
+
+    const response = await fetch(`/api/admin/invoices/${invoiceId}/credit`, { method: 'POST' }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    if (!response || !response.ok) {
+      setError(body?.error ?? 'Creditfactuur maken mislukt.');
+      setCrediting(false);
+      return;
+    }
+
+    router.push(`/admin/facturen/${body.id}`);
+    router.refresh();
+  }
 
   /*
-   * Only a concept can go. A sent or paid factuur carries a number from a
+   * Only a concept without a number can go (since 0154 a concept is numbered
+   * when it is issued). A sent or paid factuur carries a number from a
    * gap-free sequence, and a hole in that sequence is the first thing an
    * accountant asks about — those are reversed with a creditfactuur, not
    * removed. The server enforces this too; the button simply does not
@@ -86,24 +118,36 @@ export default function PrintButton({ invoiceId, status }: { invoiceId: string; 
 
       <div className={styles.barRight}>
         {error && <span className={styles.statusError}>{error}</span>}
-        <select
-          className={`${styles.statusSelect} ${styles[`status_${current}`]}`}
-          value={current}
-          disabled={saving}
-          onChange={(e) => changeStatus(e.target.value as Status)}
-        >
-          {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
-            <option key={s} value={s}>
-              {STATUS_LABEL[s]}
-            </option>
-          ))}
-        </select>
+        {credited ? (
+          /* Gecrediteerd: de status staat vast, de creditfactuur doet het werk. */
+          <span className={`${styles.statusSelect} ${styles[`status_${current}`]}`}>
+            <PreviewText>{'Gecrediteerd'}</PreviewText>
+          </span>
+        ) : (
+          <select
+            className={`${styles.statusSelect} ${styles[`status_${current}`]}`}
+            value={current}
+            disabled={saving}
+            onChange={(e) => changeStatus(e.target.value as Status)}
+          >
+            {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
+              <option key={s} value={s}>
+                {STATUS_LABEL[s]}
+              </option>
+            ))}
+          </select>
+        )}
         <Link href={`/admin/facturen/${invoiceId}/bewerken`} className={styles.editBtn}>
           <PreviewText>{"Bewerken"}</PreviewText>
         </Link>
         <button type="button" className={styles.printBtn} onClick={() => window.print()}>
           Afdrukken / Opslaan als PDF
         </button>
+        {canCredit && (
+          <button type="button" className={styles.editBtn} onClick={makeCredit} disabled={crediting}>
+            <PreviewText>{crediting ? 'Creditfactuur maken…' : 'Creditfactuur maken'}</PreviewText>
+          </button>
+        )}
         {current === 'concept' && (
           <button
             type="button"

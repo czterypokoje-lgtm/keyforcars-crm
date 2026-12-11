@@ -265,6 +265,13 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
       { status: 409 }
     );
   }
+  // Concepts from before 0154 already hold a number from the gap-free series: those stay.
+  if (invoice.invoice_number) {
+    return NextResponse.json(
+      { error: `Concept ${invoice.invoice_number} heeft al een factuurnummer en kan niet worden verwijderd. Pas het concept aan of gebruik het voor de volgende factuur.` },
+      { status: 409 }
+    );
+  }
 
   const { error: deleteError } = await supabase.from('sales_invoices').delete().eq('id', id);
   if (deleteError) {

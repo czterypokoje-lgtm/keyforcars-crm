@@ -47,6 +47,53 @@ export interface StockState {
 
 export const EMPTY_STOCK: StockState = { workshop: [], bins: [], moves: [], photos: {} };
 
+/** One article's five numbers (kfc_stock_position). */
+export interface StockPosition { article_code: string; physical: number; unusable: number; reserved: number; available: number; incoming: number }
+
+/** How many moves the screens keep; the server reads the same number on a full load. */
+export const MOVE_HISTORY = 2000;
+const BATCH_HISTORY = 500;
+
+/**
+ * What one booking changed. A booking used to answer with the whole record —
+ * every article, every bin, 2.000 moves — for every scan; it now answers with
+ * this and the phone patches what it has. `articles` are the articles whose
+ * bins are included in full (both sides of a transfer), so the client can
+ * replace exactly those and keep the rest.
+ */
+export interface StockDelta {
+  articles: string[];
+  bins: StockBin[];
+  moves: StockMove[];
+  positions: StockPosition[];
+  /** Only when a label photo was saved: article → version. */
+  photos?: Record<string, string>;
+  /** Only when a bulk count was saved, so its photos are not counted twice. */
+  batch?: StockBatch;
+}
+
+/** What a booking answers: a delta, or the whole record (first load, new article, a server from before the delta). */
+export type StockPatch = { state?: StockState; delta?: StockDelta };
+
+/**
+ * Apply a delta to what the screen has. The bins of the touched articles are
+ * replaced (a count that empties a bin leaves no row behind), the new moves go
+ * on top of the journal, and a move already there under the same reference —
+ * a retried booking answers with the move it booked the first time — is not
+ * shown twice.
+ */
+export function applyStockDelta(state: StockState, delta: StockDelta): StockState {
+  const touched = new Set(delta.articles);
+  const booked = new Set(delta.moves.map((move) => move.id).filter((id): id is string => !!id));
+  return {
+    ...state,
+    bins: [...state.bins.filter((bin) => !touched.has(bin.article)), ...delta.bins],
+    moves: [...delta.moves, ...state.moves.filter((move) => !move.id || !booked.has(move.id))].slice(0, MOVE_HISTORY),
+    photos: delta.photos ? { ...state.photos, ...delta.photos } : state.photos,
+    batches: delta.batch ? [delta.batch, ...(state.batches ?? [])].slice(0, BATCH_HISTORY) : state.batches,
+  };
+}
+
 export function sampleSales(catalog: StockArticle[], count: number, now: Date): StockMove[] {
   const time = now.toISOString();
   return catalog.slice(0, count).map((article, index) => {

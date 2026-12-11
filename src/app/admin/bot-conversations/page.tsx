@@ -31,6 +31,16 @@ const transferLabels = {
   failed: ['Failed', 'Mislukt'], not_recorded: ['No transfer recorded', 'Geen overdracht vastgelegd'],
 } as const;
 const channels = { email: ['Email', 'E-mail'], phone: ['Phone', 'Telefoon'], whatsapp: ['WhatsApp', 'WhatsApp'], web: ['Web', 'Web'], unknown: ['Unknown', 'Onbekend'] } as const;
+/**
+ * A label from one of the tables above, falling back to "Onbekend".
+ *
+ * The review metadata is written by the Supabase function and by the imports
+ * before it; a row from an older version can miss `channel` or carry a value
+ * these tables never had, and a bare lookup then threw on `[0]` — taking the
+ * whole review screen down over one odd row.
+ */
+const label = (table: Record<string, readonly [string, string]>, key: string | null | undefined) =>
+  (key && table[key]) || verdictLabels.unknown;
 const outcome = (value: string | null) => value === 'success' ? ['Successful', 'Geslaagd'] as const : value === 'failure' ? ['Unsuccessful', 'Niet geslaagd'] as const : verdictLabels.unknown;
 const duration = (seconds: number | null) => seconds == null ? '—' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 
@@ -102,15 +112,15 @@ export default async function BotConversationsPage({ searchParams }: { searchPar
         {picked && info && <Card className="min-w-0">
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2"><CardTitle>{info.agent_name}</CardTitle><DeleteConversation id={picked.conversation_id} /></div>
-            <CardDescription><ReviewDate value={picked.created_at} /> · {duration(picked.duration_secs)} · <ReviewText en={channels[info.channel][0]} nl={channels[info.channel][1]} /></CardDescription>
+            <CardDescription><ReviewDate value={picked.created_at} /> · {duration(picked.duration_secs)} · <ReviewText en={label(channels, info.channel)[0]} nl={label(channels, info.channel)[1]} /></CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5">
             <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-sm md:grid-cols-3">
               <div><dt className="text-muted-foreground"><ReviewText en="Customer number" nl="Klantnummer" /></dt><dd>{picked.phone ?? '—'}</dd></div>
               <div><dt className="text-muted-foreground"><ReviewText en="Call outcome" nl="Gespreksresultaat" /></dt><dd><ReviewText en={outcome(picked.outcome)[0]} nl={outcome(picked.outcome)[1]} /></dd></div>
-              <div><dt className="text-muted-foreground"><ReviewText en="Issue resolved" nl="Probleem opgelost" /></dt><dd><ReviewText en={verdictLabels[info.resolved][0]} nl={verdictLabels[info.resolved][1]} /></dd></div>
-              <div><dt className="text-muted-foreground"><ReviewText en="Product recommended" nl="Product aanbevolen" /></dt><dd><ReviewText en={verdictLabels[info.recommended][0]} nl={verdictLabels[info.recommended][1]} />{info.product_skus.length > 0 && ' · ' + info.product_skus.join(', ')}</dd></div>
-              <div><dt className="text-muted-foreground"><ReviewText en="Technician transfer" nl="Overdracht naar technicus" /></dt><dd><ReviewText en={transferLabels[info.transfer][0]} nl={transferLabels[info.transfer][1]} /></dd></div>
+              <div><dt className="text-muted-foreground"><ReviewText en="Issue resolved" nl="Probleem opgelost" /></dt><dd><ReviewText en={label(verdictLabels, info.resolved)[0]} nl={label(verdictLabels, info.resolved)[1]} /></dd></div>
+              <div><dt className="text-muted-foreground"><ReviewText en="Product recommended" nl="Product aanbevolen" /></dt><dd><ReviewText en={label(verdictLabels, info.recommended)[0]} nl={label(verdictLabels, info.recommended)[1]} />{(info.product_skus?.length ?? 0) > 0 && ' · ' + info.product_skus.join(', ')}</dd></div>
+              <div><dt className="text-muted-foreground"><ReviewText en="Technician transfer" nl="Overdracht naar technicus" /></dt><dd><ReviewText en={label(transferLabels, info.transfer)[0]} nl={label(transferLabels, info.transfer)[1]} /></dd></div>
               {picked.metadata.kfc_demo_bot?.technician_requested && <div><dt className="text-muted-foreground"><ReviewText en="Technician request" nl="Verzoek om technicus" /></dt><dd><ReviewText en="Recorded in demo" nl="Vastgelegd in demo" /></dd></div>}
               <div><dt className="text-muted-foreground"><ReviewText en="Transfer destination" nl="Bestemming overdracht" /></dt><dd>{info.transfer_number ?? '—'}</dd></div>
             </dl>

@@ -11,10 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type {
   BillableOrderLine, ChargeTarget, FxSource, OrderExpense, PurchaseInvoice, PurchaseInvoiceDetail, PurchaseInvoiceStatus, ReceivedNotInvoiced,
 } from '@/lib/kfcPurchaseInvoices';
+import type { PurchaseInvoiceReading, ScanRow } from '@/lib/purchaseInvoiceScan';
 import { allocateCharges, chargeWeights, type ChargeBasis } from '@/lib/landedCost';
 import { euroToCents } from '@/lib/money';
 
@@ -50,6 +52,15 @@ const chargeCents = (value: string) => euroToCents(value, { signed: true });
 /** Postgres round(): half away from zero. */
 const roundAway = (value: number) => Math.sign(value) * Math.round(Math.abs(value));
 const finite = (value: number | null): value is number => value != null && Number.isFinite(value);
+/** A rough look at whether the document names the supplier that was chosen; too little to compare on counts as the same. */
+const sameSupplier = (read: string, chosen: string) => {
+  const clean = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const [a, b] = [clean(read), clean(chosen)];
+  return a.length < 4 || b.length < 4 || a.includes(b) || b.includes(a);
+};
+/** What /api/admin/inkoopfacturen/scan answers: the header, the read lines with their match, and the totals check. */
+type Scan = { header: Omit<PurchaseInvoiceReading, 'lines'>; rows: ScanRow[]; check: { sum: number; gap: number | null; mismatch: boolean } };
+const SCAN_TYPES = 'image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,application/pdf';
 
 async function call(body: unknown): Promise<{ error?: string; id?: string }> {
   const response = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
@@ -202,13 +213,22 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
     key: index, kind: line.kind, article: line.article_code ?? '', description: line.description ?? '', qty: String(line.quantity), amount: toInput(line.doc_total_cents),
   })));
   const [busy, setBusy] = useState(false);
+  const [early, setEarly] = useState(false);
   const [error, setError] = useState('');
+  const [scan, setScan] = useState<Scan | null>(null);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanNote, setScanNote] = useState('');
+  const [quick, setQuick] = useState<{ index: number; row: ScanRow } | null>(null);
 
   const setRow = (lineId: string, patch: Partial<OrderRow>) => setRows((all) => all.map((row) => (row.po_line_id === lineId ? { ...row, ...patch } : row)));
   const setExtra = (key: number, patch: Partial<ExtraRow>) => setExtras((all) => all.map((row) => (row.key === key ? { ...row, ...patch } : row)));
   const addExtra = (kind: ExtraRow['kind']) => setExtras((all) => [...all, { key: (all.at(-1)?.key ?? -1) + 1, kind, article: '', description: kind === 'charge' ? 'Verzendkosten' : '', qty: '1', amount: '' }]);
 
   const used = rows.filter((row) => row.qty.trim() !== '' && row.qty.trim() !== '0');
+  // Three-way match: the invoice books prices, only a receipt books stock. Goods lines whose
+  // units are not in the warehouse yet (an article without an order first becomes a receipt
+  // task on saving) may only be booked with "Factuur vóór levering boeken".
+  const unreceived = used.filter((row) => row.received <= 0).length + extras.filter((row) => row.kind === 'goods').length;
   const amounts = [...used.map((row) => toCents(row.amount)), ...extras.map((row) => (row.kind === 'charge' ? chargeCents(row.amount) : toCents(row.amount)))];
   const sum = amounts.reduce<number>((total, cents) => total + (cents != null && Number.isFinite(cents) ? cents : 0), 0);
   const vat = toCents(head.vat) ?? 0;
@@ -257,6 +277,75 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
     setFx({ ...fx, rate: String(data.rate).replace('.', ','), date: data.rate_date, source: 'ecb' });
   }
 
+  // -------------------------------------------------------------------------
+  // Reading the supplier's invoice or pakbon: it fills this form, it books nothing.
+  // -------------------------------------------------------------------------
+
+  /** Put read goods lines in the editor: on their own order line where the article is on an order, otherwise as an ad-hoc line. */
+  function placeGoods(items: { row: ScanRow; code: string }[]) {
+    const patch = new Map<string, { qty: string; amount: string }>();
+    const extra: Omit<ExtraRow, 'key'>[] = [];
+    for (const { row, code } of items) {
+      const amount = row.line_total_cents != null ? toInput(row.line_total_cents) : '';
+      // An empty order line first; otherwise the document overwrites a line that was filled by hand or guessed,
+      // because a second line for the same article would count the goods twice.
+      const target = rows.find((line) => line.article_code === code && line.qty.trim() === '' && !patch.has(line.po_line_id))
+        ?? rows.find((line) => line.article_code === code && !patch.has(line.po_line_id));
+      if (target) patch.set(target.po_line_id, { qty: String(row.quantity), amount });
+      else extra.push({ kind: 'goods', article: code, description: '', qty: String(row.quantity), amount });
+    }
+    if (patch.size) setRows((all) => all.map((line) => ({ ...line, ...(patch.get(line.po_line_id) ?? {}) })));
+    if (extra.length) setExtras((all) => { let key = all.at(-1)?.key ?? -1; return [...all, ...extra.map((row) => ({ ...row, key: ++key }))]; });
+  }
+
+  function applyScan(data: Scan) {
+    const { header } = data;
+    setHead((current) => ({
+      ...current,
+      ref: current.ref || header.invoice_ref || '',
+      // The date starts at today; only an untouched field is overwritten.
+      date: header.invoice_date && current.date === today() ? header.invoice_date : current.date,
+      due: current.due || header.due_date || '',
+      total: current.total || (header.total_cents != null ? toInput(header.total_cents) : ''),
+      vat: current.vat || (header.vat_cents != null ? toInput(header.vat_cents) : ''),
+    }));
+    if (header.currency !== 'EUR' && fx.currency === 'EUR') setFx({ ...fx, currency: header.currency, rate: '', date: '', source: 'manual' });
+    placeGoods(data.rows.filter((row) => row.status === 'matched').map((row) => ({ row, code: row.articles[0].id })));
+    const charges = data.rows.filter((row) => row.kind === 'charge');
+    if (charges.length) {
+      setExtras((all) => {
+        let key = all.at(-1)?.key ?? -1;
+        return [...all, ...charges.map((row) => ({
+          key: ++key, kind: 'charge' as const, article: '', description: (row.description || 'Kosten').slice(0, 200), qty: '1',
+          amount: row.line_total_cents != null ? toInput(row.line_total_cents) : '',
+        }))];
+      });
+    }
+  }
+
+  async function read(file: File) {
+    // A second reading adds its lines again; the money must not double behind the person's back.
+    if (scan && !window.confirm(t('Er is al een document ingelezen. De gevonden regels worden opnieuw toegevoegd. Doorgaan?'))) return;
+    setScanBusy(true); setScanNote('');
+    const body = new FormData();
+    body.append('file', file);
+    const response = await fetch(`${api}/scan`, { method: 'POST', body }).catch(() => null);
+    const data = await response?.json().catch(() => null);
+    setScanBusy(false);
+    if (!response?.ok || !Array.isArray(data?.rows)) { setScanNote(data?.error ?? 'Inlezen mislukt. Probeer het nog eens of vul de factuur zelf in.'); return; }
+    setScan(data as Scan);
+    applyScan(data as Scan);
+  }
+
+  /** A row the office resolved: picked from several hits, or just given a new article card. */
+  function resolve(index: number, code: string) {
+    const row = scan?.rows[index];
+    if (!row) return;
+    const article = row.articles.find((item) => item.id === code) ?? { id: code, name: row.description, sku: '' };
+    setScan((current) => current && { ...current, rows: current.rows.map((other, i) => (i === index ? { ...other, status: 'matched', articles: [article], matched_on: other.matched_on } : other)) });
+    placeGoods([{ row, code }]);
+  }
+
   async function submit(book: boolean) {
     setError('');
     if (total === null || !Number.isFinite(total) || total <= 0) { setError('Vul het factuurtotaal incl. btw in.'); return; }
@@ -276,6 +365,7 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
     }
     if (!lines.length) { setError('Vul bij minstens één regel het aantal en het bedrag in.'); return; }
     if (book && gap !== null && Math.abs(gap) > 5) { setError('De regels plus de btw zijn niet gelijk aan het factuurtotaal. Controleer de bedragen voordat u boekt.'); return; }
+    if (book && !early && unreceived > 0) { setError('Eerst ontvangen in het magazijn (Inkoop → Ontvangen).'); return; }
 
     setBusy(true);
     const saved = await call({
@@ -350,6 +440,68 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
 
       <Card>
         <CardHeader>
+          <CardTitle className="text-base">{t('Factuur of pakbon inlezen')}</CardTitle>
+          <CardDescription>{t('Upload het document van de leverancier (jpg, png, heic of pdf, max 12 MB). De regels worden gezocht op EAN, leveranciersnummer en artikelcode in de omschrijving, en hieronder in dit formulier gezet. Er wordt niets geboekt: u controleert de bedragen en slaat zelf op.')}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input id="pi-scan" type="file" className="max-w-sm" accept={SCAN_TYPES} aria-label={t('Factuur of pakbon')} disabled={scanBusy}
+              onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) read(file); }} />
+            {scanBusy && <span className="text-muted-foreground text-sm">{t('Het document wordt gelezen…')}</span>}
+          </div>
+          {scanNote && <p role="alert" className="text-destructive text-sm">{t(scanNote)}</p>}
+          {scan && (
+            <>
+              <p className={`text-sm tabular-nums ${scan.check.mismatch ? 'text-destructive' : 'text-muted-foreground'}`}>
+                {t('Gelezen')}: {scan.header.supplier ?? t('geen leveranciersnaam')} · {scan.header.invoice_ref ?? t('geen nummer')} · {scan.header.invoice_date ?? t('geen datum')} · {scan.header.currency}
+                {' · '}{t('som van de regels')} {shown(scan.check.sum)} · {t('totaal incl. btw volgens het document')} {scan.header.total_cents == null ? '—' : shown(scan.header.total_cents)}
+                {' · '}{t('btw')} {scan.header.vat_cents == null ? '—' : shown(scan.header.vat_cents)}
+                {scan.check.mismatch && <span className="block">{t('De regels plus de btw zijn niet gelijk aan het gelezen totaal')} ({t('verschil')} {shown(scan.check.gap ?? 0)}). {t('Controleer de bedragen op het document zelf.')}</span>}
+              </p>
+              {scan.header.supplier && !sameSupplier(scan.header.supplier, supplier.name) && (
+                <p role="status" className="text-destructive text-sm">{t('Op het document staat een andere leverancier dan de gekozen leverancier. Controleer of u de juiste factuur inleest.')}</p>
+              )}
+              <Table>
+                <TableHeader><TableRow>
+                  <TableHead>{t('Omschrijving')}</TableHead><TableHead>{t('Leveranciersnr. / EAN')}</TableHead><TableHead className="text-right">{t('Aantal')}</TableHead>
+                  <TableHead className="text-right">{t('Prijs p.st.')}</TableHead><TableHead className="text-right">{t('Regelbedrag excl.')}</TableHead><TableHead>{t('Artikel')}</TableHead>
+                </TableRow></TableHeader>
+                <TableBody>
+                  {scan.rows.length === 0 && <TableRow><TableCell colSpan={6} className="text-muted-foreground py-8 text-center">{t('Er zijn geen regels gelezen. Vul de factuur zelf in.')}</TableCell></TableRow>}
+                  {scan.rows.map((row, index) => (
+                    <TableRow key={index}>
+                      <TableCell className="max-w-96">{row.description || '—'}</TableCell>
+                      <TableCell className="text-muted-foreground text-sm">{[row.supplier_ref, row.ean].filter(Boolean).join(' · ') || '—'}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.kind === 'charge' ? '—' : row.quantity}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.unit_price_cents == null ? '—' : unit(row.unit_price_cents)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{row.line_total_cents == null ? <Badge variant="outline">{t('geen prijs')}</Badge> : shown(row.line_total_cents)}</TableCell>
+                      <TableCell>
+                        {row.status === 'charge' && <Badge variant="outline">{t('Kosten')}</Badge>}
+                        {row.status === 'matched' && <><span className="font-medium">{row.articles[0].sku || row.articles[0].id}</span> <span className="text-muted-foreground text-sm">{row.articles[0].name}</span></>}
+                        {row.status === 'choose' && (
+                          <select className="border-input bg-background h-9 max-w-64 rounded-md border px-3 text-sm" defaultValue="" aria-label={t('Kies een artikel')} onChange={(e) => { if (e.target.value) resolve(index, e.target.value); }}>
+                            <option value="">{t('Kies…')}</option>
+                            {row.articles.map((article) => <option key={article.id} value={article.id}>{article.sku || article.id} · {article.name}</option>)}
+                          </select>
+                        )}
+                        {/* The card's cost price is in euro, so a foreign unit price goes over at the invoice rate. */}
+                        {row.status === 'unmatched' && <Button type="button" variant="outline" size="sm"
+                          onClick={() => setQuick({ index, row: { ...row, unit_price_cents: row.unit_price_cents == null ? null : toEuro(row.unit_price_cents) } })}><Plus className="size-4" /> {t('Nieuw artikel')}</Button>}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <p className="text-muted-foreground text-xs">{t('Gevonden regels staan hieronder al ingevuld; kostenregels onder Overige regels. Controleer aantallen en bedragen voordat u boekt.')}</p>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <QuickArticle draft={quick?.row ?? null} onClose={() => setQuick(null)} onCreated={(code) => { const open = quick; setQuick(null); if (open) resolve(open.index, code); }} />
+
+      <Card>
+        <CardHeader>
           <CardTitle className="text-base">{t('Regels van inkooporders')}</CardTitle>
           <CardDescription>{t('Vul per regel in wat op de factuur staat: het aantal en het regelbedrag excl. btw. Laat het aantal leeg als de regel niet op deze factuur staat.')}</CardDescription>
         </CardHeader>
@@ -374,7 +526,11 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
                     <TableCell className="text-muted-foreground whitespace-nowrap text-sm">{row.order_date || '—'}</TableCell>
                     <TableCell><span className="font-medium">{row.sku || row.article_code}</span> <span className="text-muted-foreground text-sm">{row.article_name}</span></TableCell>
                     <TableCell className="text-right tabular-nums">{row.ordered}</TableCell>
-                    <TableCell className="text-right tabular-nums">{row.received}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.received}
+                      {row.received <= 0 && <div className="text-destructive text-xs">{t('Nog niet ontvangen')}</div>}
+                      {row.received > 0 && row.received < row.ordered && <div className="text-muted-foreground text-xs">{t('Ontvangen')} {row.received} {t('van')} {row.ordered}</div>}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{row.invoiced}</TableCell>
                     <TableCell className="text-right tabular-nums">{row.unit_cost_cents == null ? t('geen prijs') : money(row.unit_cost_cents)}</TableCell>
                     <TableCell><Input aria-label={`${t('Aantal')} ${row.sku || row.article_code}`} inputMode="numeric" value={row.qty} aria-invalid={tooMany} onChange={(e) => setRow(row.po_line_id, { qty: e.target.value })} /></TableCell>
@@ -399,7 +555,7 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{t('Overige regels')}</CardTitle>
-          <CardDescription>{t('Kosten op de factuur die geen artikel zijn (verzendkosten, invoerrechten, toeslagen; een korting als min-bedrag), of een artikel zonder inkooporder. Bij het boeken worden de kosten over de artikelen op deze factuur verdeeld, zoals gekozen bij Kosten verdelen.')}</CardDescription>
+          <CardDescription>{t('Kosten op de factuur die geen artikel zijn (verzendkosten, invoerrechten, toeslagen; een korting als min-bedrag), of een artikel zonder inkooporder. Bij het boeken worden de kosten over de artikelen op deze factuur verdeeld, zoals gekozen bij Kosten verdelen. Een artikel zonder inkooporder wordt bij het opslaan een ontvangsttaak voor het magazijn: het magazijn ontvangt de goederen bij Inkoop → Ontvangen, pas dan gaan ze op voorraad.')}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2">
           {extras.map((row) => (
@@ -418,6 +574,7 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
                 return <span className="text-muted-foreground text-xs tabular-nums">
                   {foreign && finite(cents) && money(toEuro(cents))}
                   {cost !== undefined && ` ${t('Kostprijs incl. kosten p.st.')}: ${unit(cost)}`}
+                  {row.kind === 'goods' && <span className="text-destructive ml-2">{t('Nog niet ontvangen')}</span>}
                 </span>;
               })()}
               <Button type="button" variant="ghost" size="icon" aria-label={t('Regel verwijderen')} onClick={() => setExtras((all) => all.filter((other) => other.key !== row.key))}><Trash2 className="size-4" /></Button>
@@ -491,6 +648,15 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
             </p>
           </div>
           <div className="grid gap-1.5 sm:col-span-4"><Label htmlFor="pi-note">{t('Notitie')}</Label><Input id="pi-note" maxLength={300} value={head.note} onChange={(e) => setHead({ ...head, note: e.target.value })} /></div>
+          {unreceived > 0 && (
+            <label className="flex flex-wrap items-center gap-2 text-sm sm:col-span-4">
+              <input type="checkbox" checked={early} onChange={(e) => setEarly(e.target.checked)} />
+              {t('Factuur vóór levering boeken')}
+              <span className="text-muted-foreground text-xs">
+                {t('Van')} {unreceived} {t('regel(s) zijn de goederen nog niet ontvangen. Normaal ontvangt het magazijn eerst (Inkoop → Ontvangen); boekt u nu, dan zet de factuur alleen de kostprijs en komen de stuks op die prijs binnen.')}
+              </span>
+            </label>
+          )}
           {error && <p role="alert" className="text-destructive text-sm sm:col-span-4">{t(error)}</p>}
           <div className="flex flex-wrap gap-2 sm:col-span-4">
             <Button type="button" disabled={busy} onClick={() => submit(true)}>{t('Boeken')}</Button>
@@ -501,6 +667,75 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
         </CardContent>
       </Card>
     </form>
+  );
+}
+
+/**
+ * Minimum card for a read line that is not in the catalogue, prefilled from the
+ * document. Posts to the inkoop 'article' action — the same quick card as the
+ * order screen, so the same rule holds: an existing SKU or EAN returns that card
+ * instead of a second one.
+ */
+function QuickArticle({ draft, onClose, onCreated }: { draft: ScanRow | null; onClose: () => void; onCreated: (code: string) => void }) {
+  const { t } = usePreviewLanguage();
+  const [form, setForm] = useState({ name: '', sku: '', ean: '', ref: '', condition: 'new', category: 'Werkplaats', tracking: 'quantity', cost: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [opened, setOpened] = useState<ScanRow | null>(null);
+  if (draft !== opened) {
+    setOpened(draft);
+    if (draft) {
+      setForm({
+        name: draft.description.slice(0, 180), sku: '', ean: draft.ean ?? '', ref: draft.supplier_ref ?? '',
+        condition: 'new', category: 'Werkplaats', tracking: 'quantity', cost: draft.unit_price_cents == null ? '' : toInput(draft.unit_price_cents),
+      });
+      setError('');
+    }
+  }
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const cost = form.cost.trim() === '' ? null : toCents(form.cost);
+    if (cost !== null && !Number.isFinite(cost)) { setError('Controleer de inkoopprijs.'); return; }
+    setBusy(true); setError('');
+    const response = await fetch('/api/admin/inkoop', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'article', ...form, cost }),
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    setBusy(false);
+    if (!response?.ok || !body?.article?.id) { setError(body?.error ?? 'Opslaan mislukt.'); return; }
+    onCreated(body.article.id);
+  }
+
+  return (
+    <Sheet open={draft !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+        <SheetHeader>
+          <SheetTitle>{t('Nieuw artikel')}</SheetTitle>
+          <SheetDescription>{t('Deze regel staat niet in de catalogus. Vul het minimum in; het artikel komt meteen op deze factuur.')}</SheetDescription>
+        </SheetHeader>
+        <form onSubmit={save} className="grid gap-3 px-4">
+          <div className="grid gap-1.5"><Label htmlFor="pq-name">{t('Artikelnaam')}</Label><Input id="pq-name" required maxLength={180} autoFocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="pq-sku">SKU</Label><Input id="pq-sku" maxLength={80} value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value.toUpperCase() })} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="pq-ean">EAN</Label><Input id="pq-ean" inputMode="numeric" pattern="\d{8,14}" value={form.ean} onChange={(e) => setForm({ ...form, ean: e.target.value.trim() })} placeholder={t('optioneel')} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="pq-ref">{t('Leveranciersreferentie')}</Label><Input id="pq-ref" maxLength={80} value={form.ref} onChange={(e) => setForm({ ...form, ref: e.target.value })} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="pq-category">{t('Categorie')}</Label><Input id="pq-category" required maxLength={80} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="pq-tracking">{t('Registratie')}</Label>
+            <select id="pq-tracking" className="border-input bg-background h-9 rounded-md border px-3 text-sm" value={form.tracking} onChange={(e) => setForm({ ...form, tracking: e.target.value })}>
+              <option value="quantity">{t('Aantal')}</option><option value="serial">{t('Serienummer')}</option>
+            </select>
+          </div>
+          <div className="grid gap-1.5"><Label htmlFor="pq-cost">{t('Inkoopprijs € (optioneel)')}</Label><Input id="pq-cost" inputMode="decimal" value={form.cost} onChange={(e) => setForm({ ...form, cost: e.target.value })} /></div>
+          {error && <p role="alert" className="text-destructive text-sm">{t(error)}</p>}
+          <div className="flex gap-2">
+            <Button disabled={busy}>{t('Artikel toevoegen')}</Button>
+            <Button type="button" variant="outline" onClick={onClose}>{t('Annuleren')}</Button>
+          </div>
+        </form>
+      </SheetContent>
+    </Sheet>
   );
 }
 

@@ -2,7 +2,31 @@
 //   node --test tests/unit/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ean13Modules, ean13Valid } from '../../src/lib/ean13.ts';
+import { ean13Modules, ean13Valid, gs1Valid, misreadBarcode } from '../../src/lib/ean13.ts';
+
+test('the GS1 check digit holds for every length a product barcode comes in', () => {
+  assert.ok(gs1Valid('96385074'), 'EAN-8');
+  assert.ok(gs1Valid('012345678905'), 'UPC-A');
+  assert.ok(gs1Valid('8712345678906'), 'EAN-13');
+  assert.ok(gs1Valid('08712345678906'), 'the same product as GTIN-14');
+  assert.equal(gs1Valid('8712345678907'), false, 'a changed check digit');
+  assert.equal(gs1Valid('8712345678806'), false, 'a changed digit inside');
+  assert.equal(gs1Valid('96385075'), false);
+  assert.equal(gs1Valid('ABC'), false);
+});
+
+test('a misread barcode is a digits-only GS1 length whose check digit fails', () => {
+  for (const code of ['96385075', '012345678906', '8712345678907', '08712345678907']) {
+    assert.ok(misreadBarcode(code), `${code} cannot be a real barcode`);
+  }
+  for (const code of ['96385074', '012345678905', '8712345678906', '08712345678906']) {
+    assert.equal(misreadBarcode(code), false, `${code} is a real barcode`);
+  }
+  // Not a product barcode at all: our own codes, a SKU, a 10-digit drawer number, a link.
+  for (const code of ['KFC-1-2703', 'ALRK03', '1234567890', '123456', 'HTTPS://KEYFORCARS.NL/P/ALRK03']) {
+    assert.equal(misreadBarcode(code), false, `${code} is not judged by the GS1 rule`);
+  }
+});
 
 test('check digit: drawer numbers from a real shop are valid, a changed digit is not', () => {
   assert.ok(ean13Valid('3921962874003'));

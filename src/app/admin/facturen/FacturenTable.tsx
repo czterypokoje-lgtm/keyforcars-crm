@@ -14,7 +14,7 @@ const DATE = new Intl.DateTimeFormat('nl-NL', { day: 'numeric', month: 'short', 
 
 interface InvoiceRow {
   id: string;
-  invoice_number: string;
+  invoice_number: string | null;
   issue_date: string;
   due_date?: string | null;
   client_name: string;
@@ -79,11 +79,11 @@ function Drawer({ invoice, onClose, showTechnician }: { invoice: InvoiceRow; onC
   const car = carOf(invoice);
 
   return (
-    <aside className={styles.drawer} aria-label={`Factuur ${invoice.invoice_number}`}>
+    <aside className={styles.drawer} aria-label={`Factuur ${invoice.invoice_number ?? 'concept'}`}>
       <div className={styles.drawerHead}>
         <div>
           <span className={styles.drawerLabel}><PreviewText>{"Factuur"}</PreviewText></span>
-          <h2 className={styles.drawerTitle}>{invoice.invoice_number}</h2>
+          <h2 className={styles.drawerTitle}>{invoice.invoice_number ?? 'Concept'}</h2>
         </div>
         <StatusPill row={invoice} status={status} />
         <button type="button" className={styles.close} onClick={onClose} aria-label="Sluiten">
@@ -270,7 +270,7 @@ export default function FacturenTable({ rows, showTechnician = false }: { rows: 
                 className={`${styles.row} ${showTechnician ? styles.withTech : ''} ${selected?.id === row.id ? styles.rowOn : ''}`}
                 onClick={() => setSelected(row)}
               >
-                <span className={styles.nr}>{row.invoice_number}</span>
+                <span className={styles.nr}>{row.invoice_number ?? 'Concept'}</span>
                 <span className={styles.client}>
                   <b>{row.client_name}</b>
                   <small>{row.client_city || '—'}</small>

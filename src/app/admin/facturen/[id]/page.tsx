@@ -1,7 +1,8 @@
 import { PreviewText } from '@/app/admin/PreviewLanguage';
 import { IS_KEYFORCARS, STUDIO_UI } from '@/config/install';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { requireCrmUser } from '@/lib/crmSession';
+import { OFFICE_ROLES, requireCrmUser } from '@/lib/crmSession';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import PrintButton from './PrintButton';
 import { invoiceDueDateOf } from '@/lib/invoiceDue';
@@ -29,7 +30,7 @@ interface InvoiceLine {
 
 interface Invoice {
   id: string;
-  invoice_number: string;
+  invoice_number: string | null;
   issue_date: string;
   due_date?: string | null;
   biller_name: string;
@@ -57,6 +58,8 @@ interface Invoice {
   total: number | string;
   status: 'concept' | 'verzonden' | 'betaald';
   paid_at: string | null;
+  /** Set on a creditfactuur: the invoice it reverses (0136 / 0155). */
+  credit_of_invoice_id?: string | null;
 }
 
 /**
@@ -66,17 +69,26 @@ interface Invoice {
  * anyway): this is the one page in the CRM a customer might actually see.
  */
 export default async function FactuurPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireCrmUser('/admin/facturen');
+  const user = await requireCrmUser('/admin/facturen');
   const { id } = await params;
 
   const supabase = await createSupabaseServerClient();
-  const [{ data: invoice, error }, { data: lines }] = await Promise.all([
+  const [{ data: invoice, error }, { data: lines }, { data: creditedWith }] = await Promise.all([
     supabase.from('sales_invoices').select('*').eq('id', id).maybeSingle(),
     supabase
       .from('sales_invoice_lines')
       .select('id, description, quantity, unit_price, discount, vat_rate')
       .eq('invoice_id', id)
       .order('line_no'),
+    /* The creditfactuur that reverses this one, if there is one. Before 0155 the
+       column does not exist; the error is ignored and nothing is shown. */
+    supabase
+      .from('sales_invoices')
+      .select('id, invoice_number')
+      .eq('credit_of_invoice_id', id)
+      .order('created_at')
+      .limit(1)
+      .maybeSingle(),
   ]);
 
   if (error || !invoice) notFound();
@@ -84,13 +96,17 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   const inv = invoice as unknown as Invoice;
   const rows = (lines ?? []) as unknown as InvoiceLine[];
   const credit = Number(inv.credit_applied) || 0;
+  /* Deze factuur is zelf een creditfactuur / is al gecrediteerd. */
+  const isCredit = !!inv.credit_of_invoice_id;
+  const credited = (creditedWith ?? null) as { id: string; invoice_number: string | null } | null;
+  const canCredit = !!user.role && OFFICE_ROLES.includes(user.role) && !isCredit && !credited && inv.status !== 'concept';
 
   return (
     <div className={styles.page}>
       {/* Only the on-screen controls change; the printed sheet below is the same markup in both looks. */}
       {STUDIO_UI
-        ? <StudioPrintBar invoiceId={inv.id} status={inv.status} clientEmail={inv.client_email} />
-        : <PrintButton invoiceId={inv.id} status={inv.status} />}
+        ? <StudioPrintBar invoiceId={inv.id} status={inv.status} clientEmail={inv.client_email} canCredit={canCredit} credited={!!credited} />
+        : <PrintButton invoiceId={inv.id} status={inv.status} canCredit={canCredit} credited={!!credited} />}
 
       <div className={styles.sheet} id="invoice-sheet">
         <div className={styles.top}>
@@ -101,11 +117,28 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
             : <img src="/logo.png" alt={inv.biller_name} className={styles.logo} />}
           <div className={styles.topRight}>
             {/* The sheet is what the customer receives: always Dutch, whatever the interface language. */}
-            <h1 className={styles.h1}>Factuur {inv.invoice_number}</h1>
+            <h1 className={styles.h1}>
+              {isCredit
+                ? `Creditfactuur${inv.invoice_number ? ` ${inv.invoice_number}` : ''}`
+                : inv.invoice_number ? `Factuur ${inv.invoice_number}` : 'Conceptfactuur'}
+            </h1>
             <p className={styles.issueDate}>
               Factuurdatum: <strong>{DATE.format(new Date(inv.issue_date))}</strong>
-              <br />
-              Vervaldatum: <strong>{DATE.format(invoiceDueDateOf(inv))}</strong>
+              {!isCredit && (
+                <>
+                  <br />
+                  Vervaldatum: <strong>{DATE.format(invoiceDueDateOf(inv))}</strong>
+                </>
+              )}
+              {credited && (
+                <>
+                  <br />
+                  Gecrediteerd met{' '}
+                  <Link href={`/admin/facturen/${credited.id}`}>
+                    <strong>{credited.invoice_number ?? 'creditfactuur'}</strong>
+                  </Link>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -157,7 +190,8 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
                   <td>{line.quantity}</td>
                   <td className={styles.right}>{MONEY.format(Number(line.unit_price))}</td>
                   <td className={styles.right}>
-                    {Number(line.discount) > 0 ? MONEY.format(Number(line.discount)) : '—'}
+                    {/* A creditregel carries a negative korting: show it, or the line total reads as a typo. */}
+                    {Number(line.discount) !== 0 ? MONEY.format(Number(line.discount)) : '—'}
                   </td>
                   <td className={styles.right}>{Number(line.vat_rate)}%</td>
                   <td className={styles.right}>{MONEY.format(base)}</td>
@@ -183,12 +217,14 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
             {credit > 0 && (
               <TotalLine label={`Credit toegepast op ${DATE.format(new Date(inv.issue_date))}`} value={MONEY.format(credit)} />
             )}
-            <TotalLine label="Totaal verschuldigd (EUR)" value={MONEY.format(Number(inv.total))} final />
-            {inv.status === 'betaald' && inv.paid_at ? (
+            <TotalLine label={isCredit ? 'Totaal te crediteren (EUR)' : 'Totaal verschuldigd (EUR)'} value={MONEY.format(Number(inv.total))} final />
+            {isCredit ? (
+              <p className={styles.paidNote}>Dit bedrag wordt aan u terugbetaald / verrekend.</p>
+            ) : inv.status === 'betaald' && inv.paid_at ? (
               <p className={styles.paidNote}>Betaald op {DATE.format(new Date(inv.paid_at))}</p>
             ) : (
               <p className={styles.paidNote}>
-                Gelieve te betalen vóór {DATE.format(invoiceDueDateOf(inv))}{inv.biller_iban ? ` op IBAN ${inv.biller_iban}` : ''} t.n.v. {inv.biller_name}, o.v.v. {inv.invoice_number}.
+                Gelieve te betalen vóór {DATE.format(invoiceDueDateOf(inv))}{inv.biller_iban ? ` op IBAN ${inv.biller_iban}` : ''} t.n.v. {inv.biller_name}{inv.invoice_number ? `, o.v.v. ${inv.invoice_number}` : ''}.
               </p>
             )}
           </div>

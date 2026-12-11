@@ -37,6 +37,19 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   const to = typeof invoice.client_email === 'string' ? invoice.client_email.trim() : '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(to)) return NextResponse.json({ error: 'De klant heeft geen geldig e-mailadres op de factuur.' }, { status: 400 });
 
+  /*
+   * Issue before mailing: since 0154 a concept has no number, the number is drawn
+   * when the status leaves concept. The customer must receive a numbered invoice,
+   * and an invoice that was mailed may never stay a deletable concept.
+   */
+  if (invoice.status === 'concept') {
+    const { data: issued, error: issueError } = await supabase.from('sales_invoices')
+      .update({ status: 'verzonden', updated_at: new Date().toISOString() }).eq('id', id).select('invoice_number, status').single();
+    if (issueError || !issued) return NextResponse.json({ error: `Factuur uitgeven mislukt: ${issueError?.message ?? 'onbekend'}` }, { status: 500 });
+    invoice.invoice_number = issued.invoice_number;
+    invoice.status = issued.status;
+  }
+
   const logoPng = IS_KEYFORCARS ? null : await readFile(path.join(process.cwd(), 'public', 'logo.png')).catch(() => null);
   const pdf = await buildInvoicePdf(invoice as unknown as PdfInvoice, (lines ?? []) as unknown as PdfLine[], { draft: false, logoPng });
   const due = invoice.due_date ? new Date(`${invoice.due_date}T00:00:00Z`) : new Date(Date.parse(invoice.issue_date) + 14 * 86_400_000);
@@ -64,11 +77,10 @@ ${invoice.biller_name}`;
     replyTo: invoice.biller_email || SITE_CONFIG.email,
     attachments: [{ filename: `Factuur-${invoice.invoice_number}.pdf`, content: Buffer.from(pdf).toString('base64') }],
   });
-  if (!sent) return NextResponse.json({ error: 'De mail kon niet worden verstuurd. Controleer RESEND_API_KEY en het afzenderadres.' }, { status: 502 });
-
-  if (invoice.status === 'concept') {
-    const { error: statusError } = await supabase.from('sales_invoices').update({ status: 'verzonden' }).eq('id', id);
-    if (statusError) console.error('Invoice mailed but status not updated', id, statusError.message);
+  if (!sent) {
+    return NextResponse.json({
+      error: `Factuur ${invoice.invoice_number} staat op verzonden, maar de mail is niet verstuurd. Controleer RESEND_API_KEY en het afzenderadres en probeer opnieuw.`,
+    }, { status: 502 });
   }
-  return NextResponse.json({ sent: true, to });
+  return NextResponse.json({ sent: true, to, invoiceNumber: invoice.invoice_number });
 }

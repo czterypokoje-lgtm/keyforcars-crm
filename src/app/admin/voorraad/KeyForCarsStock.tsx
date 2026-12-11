@@ -7,7 +7,7 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { createPortal } from 'react-dom';
 import { Barcode, Camera, ChevronLeft, ChevronRight, ClipboardList, Images, Package, Plus, Printer, Save, ScanLine, X } from 'lucide-react';
-import { EMPTY_STOCK, STOCK_OPERATIONS, moveLabel, stockChange, type StockArticle, type StockBin, type StockMove } from '@/lib/keyforcarsStock';
+import { EMPTY_STOCK, STOCK_OPERATIONS, applyStockDelta, moveLabel, stockChange, type StockArticle, type StockBin, type StockMove, type StockPatch, type StockPosition } from '@/lib/keyforcarsStock';
 import { labelCode } from './StockLabel';
 import { BRAND, IS_KEYFORCARS } from '@/config/install';
 import { binLabel } from '@/lib/kfcBinAddress';
@@ -15,10 +15,12 @@ import SalePriceEditor from './SalePriceEditor';
 import ProductFacts from './ProductFacts';
 import { inventoryCategory } from './inventoryCategories';
 import { inventoryHref, inventoryViews, type InventoryView } from './inventoryViews';
-import { articleIndex, trustedUnknownCode } from '@/lib/stockBulkCount';
+import { articleIndex, normaliseCode, stripScanSuffix, trustedUnknownCode, wedgeTyping, type DecodedCode } from '@/lib/stockBulkCount';
+import { misreadBarcode } from '@/lib/ean13';
 import { PreviewProductName, usePreviewLanguage } from '../PreviewLanguage';
 import styles from './keyforcars.module.css';
 import StockHelp from './StockHelp';
+import PendingCounts from './PendingCounts';
 import './stockPrint.css';
 
 const api = '/api/admin/voorraad-local';
@@ -29,6 +31,9 @@ const StockCamera = dynamic(() => import('./StockCamera'));
 const StockLiveCount = dynamic(() => import('./StockLiveCount'));
 const pageSize = 12;
 type Operation = keyof typeof STOCK_OPERATIONS;
+
+/** A product barcode that failed its check digit: never bound to an article, never booked on one. */
+const MISREAD = 'Barcode niet goed gelezen, probeer opnieuw.';
 
 function stockCode(value: string) {
   // Labels printed before the Code 39 correction encoded HFC instead of KFC.
@@ -71,7 +76,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
   const { t, english } = usePreviewLanguage();
   const [state, setState] = useState(EMPTY_STOCK);
   /** Physical · unusable · reserved · available · incoming per article (ledger install only). */
-  const [positions, setPositions] = useState<Record<string, { physical: number; unusable: number; reserved: number; available: number; incoming: number }>>({});
+  const [positions, setPositions] = useState<Record<string, StockPosition>>({});
   const [stockReady, setStockReady] = useState(false);
   const [fullCatalog, setFullCatalog] = useState<StockArticle[]>();
   const [catalogFailed, setCatalogFailed] = useState(false);
@@ -110,13 +115,23 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
   const [linking, setLinking] = useState(false);
   /** The continuous count: camera stays open, every label that comes into view adds one. */
   const [live, setLive] = useState(false);
+  /** The drawer the count opens on, when it was opened from the post-receipt list (0159). */
+  const [liveBin, setLiveBin] = useState<{ shelf: string; box: string }>();
+  /** Bumped after a count is saved, so that list drops the drawer that was just counted. */
+  const [counted, setCounted] = useState(0);
   const search = useRef<HTMLInputElement>(null);
+  /** Was the text in the search box typed by a hand terminal rather than a person (see wedgeTyping)? */
+  const typed = useRef({ at: 0, run: 0 });
+  const wedge = useRef(false);
   const details = useRef<HTMLElement>(null);
   const movementForm = useRef<HTMLFormElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const [camera, setCamera] = useState<'scan' | 'evidence'>();
   const [bulk, setBulk] = useState(false);
   const pending = useRef<{ key: string; id: string } | null>(null);
+  /** A booking is on its way: the demo poll keeps its hands off the state until it lands. */
+  const busy = useRef(false);
+  useEffect(() => { busy.current = submitting; }, [submitting]);
 
   useEffect(() => {
     if (compactCatalog) return;
@@ -131,8 +146,9 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
     return () => controller.abort();
   }, [catalogAttempt, compactCatalog]);
 
+  // The full record is read once (and on "Opnieuw"); a booking patches it (absorb).
+  // It used to be read again after every booking, which doubled the cost of a scan.
   useEffect(() => {
-    if (submitting) return;
     const controller = new AbortController();
     let fetching = false;
     async function refresh() {
@@ -167,10 +183,10 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
     }
     void refresh();
     const timer = demo ? window.setInterval(() => {
-      if (!document.hidden) void refresh();
+      if (!document.hidden && !busy.current) void refresh();
     }, 3000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [demo, submitting, compactCatalog, catalogAttempt]);
+  }, [demo, compactCatalog, catalogAttempt]);
 
   // The selected article's profile feeds the label preview and the product facts.
   useEffect(() => {
@@ -237,10 +253,13 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
   const matchingBins = needle && new Set(state.bins
     .filter(bin => `${bin.shelf} ${bin.box} ${binLabel(bin.shelf, bin.box, ' ')}`.toLowerCase().includes(needle))
     .map(bin => bin.article));
+  // A hand terminal types the product's barcode into this box: a learned EAN finds its article too.
+  const scanned = needle ? codeIndex.get(normaliseCode(query)) : undefined;
   const filtered = articles.filter((article) => {
     const group = categoryByArticle.get(article.id)!;
     const categoryLabel = categories.get(group)!.label;
     return (!category || category === group) && (
+      article.id === scanned ||
       `${article.id} ${article.name} ${article.sku} ${article.category} ${categoryLabel} ${t(categoryLabel)}`.toLowerCase().includes(needle) ||
       (matchingBins && matchingBins.has(article.id))
     );
@@ -277,6 +296,65 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
     if (scroll) details.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
+  /** Our own code or SKU first; otherwise a barcode learned for exactly one article (codeIndex). */
+  function matching(code: string) {
+    const own = articles.filter((article) => [article.id, article.sku].some((value) => value.toUpperCase() === code));
+    if (own.length) return own;
+    const learned = byId.get(codeIndex.get(code) ?? '');
+    return learned ? [learned] : [];
+  }
+
+  /**
+   * The codes of one camera frame or photo that may be believed: catalogue
+   * codes always, anything else only when it cannot be a misread (see
+   * stockBulkCount). `misread` says a product barcode was dropped because its
+   * check digit failed — the person must scan again, binding it would teach
+   * the article a barcode that does not exist.
+   */
+  function readCodes(found: DecodedCode[]) {
+    let misread = false;
+    const codes = found.map((item) => ({ item, code: normaliseCode(item.text) })).filter(({ item, code }) => {
+      if (matching(code).length > 0) return true;
+      if (misreadBarcode(code)) { misread = true; return false; }
+      return trustedUnknownCode(item, code);
+    }).map(({ code }) => code);
+    return { codes: [...new Set(codes)], misread };
+  }
+
+  /**
+   * A code that resolves to exactly one article: open it and empty the search
+   * box, so the next scan of a hand terminal starts on a clean field. False
+   * when the text is not (yet) a code we know.
+   */
+  function openScanned(value: string) {
+    const article = byId.get(codeIndex.get(normaliseCode(value)) ?? '');
+    if (!article) return false;
+    setCategory('');
+    setQuery('');
+    setPage(0);
+    select(article);
+    setScanStatus(`Gescand: ${article.sku || article.id}`);
+    return true;
+  }
+
+  /** A scan that was read: open the article it belongs to, or offer to learn the code. */
+  function applyScan(codes: string[]) {
+    const code = codes.find((item) => matching(item).length === 1) ?? codes[0];
+    const matches = matching(code);
+    setCategory('');
+    setQuery(code);
+    setPage(0);
+    if (matches.length === 1) {
+      select(matches[0]);
+      setScanStatus(`Gescand: ${matches[0].sku || matches[0].id}`);
+    } else {
+      const read = codes.length > 1 ? `${codes.length} codes gelezen: ${codes.join(', ')}` : `Code gelezen: ${code}`;
+      setScanStatus(`${read}. Niet in de catalogus: zoek of kies het artikel voordat je boekt.`);
+      // Offer to bind this barcode to the article the person picks next, so the next scan finds it.
+      if (!demo) setUnknownScan({ code });
+    }
+  }
+
   async function scanPhoto(file: File | undefined) {
     if (!file) return;
     setMovementPhoto(file);
@@ -286,38 +364,21 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
     try {
       // Same on-device decoder as the bulk count: reads every code in a full-size phone photo.
       const { scanPhotos } = await import('./bulkScanPool');
-      // Our own code or SKU first; otherwise a barcode learned for exactly one article (codeIndex).
-      const matching = (code: string) => {
-        const own = articles.filter((article) => [article.id, article.sku].some((value) => value.toUpperCase() === code));
-        if (own.length) return own;
-        const learned = byId.get(codeIndex.get(code) ?? '');
-        return learned ? [learned] : [];
-      };
-      let codes: string[] = [];
+      let read = { codes: [] as string[], misread: false };
       let failure = '';
       await scanPhotos([file], { onResult: (result) => {
         failure = result.error ?? '';
-        // Catalogue codes are always kept; anything else only when it cannot be a misread (see stockBulkCount).
-        codes = [...new Set(result.codes.map((item) => ({ item, code: stockCode(item.text) }))
-          .filter(({ item, code }) => matching(code).length > 0 || trustedUnknownCode(item, code)).map(({ code }) => code))];
+        read = readCodes(result.codes);
       } });
       if (failure) throw new Error(failure);
-      if (!codes.length) throw new Error('no code');
-      const code = codes.find((item) => matching(item).length === 1) ?? codes[0];
-      const matches = matching(code);
-      setCategory('');
-      setQuery(code);
-      setPage(0);
-      if (matches.length === 1) {
-        select(matches[0]);
-        setScanStatus(`Gescand: ${matches[0].sku || matches[0].id}`);
-      } else {
-        const read = codes.length > 1 ? `${codes.length} codes gelezen: ${codes.join(', ')}` : `Code gelezen: ${code}`;
-        setScanStatus(`${read}. Niet in de catalogus: zoek of kies het artikel voordat je boekt.`);
-        // Offer to bind this barcode to the article the person picks next, so the next scan finds it.
-        if (!demo) setUnknownScan({ code });
-      }
+      if (!read.codes.length) throw new Error(read.misread ? MISREAD : 'no code');
+      applyScan(read.codes);
     } catch (error) {
+      if (error instanceof Error && error.message === MISREAD) {
+        setScanStatus(MISREAD);
+        search.current?.focus();
+        return;
+      }
       const failure = error instanceof Error && error.message !== 'no code' ? `${error.message} ` : '';
       // A label with a wrong EAN check digit is refused by every reader; the product code printed above it still works.
       setScanStatus(`${failure}Geen leesbare code. Typ de productcode die op het etiket staat (bijv. KIRK24) in het zoekveld. Leest een etiket nooit? Druk een nieuw etiket af.`);
@@ -334,6 +395,23 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
       return;
     }
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  }
+
+  /**
+   * What a booking answered: a delta (only what changed) is patched into the
+   * screen, a whole record replaces it. A booking used to ship every article,
+   * every bin and 2.000 moves back for every scan.
+   */
+  function absorb(result: StockPatch) {
+    const delta = result.delta;
+    if (delta) {
+      setState((current) => applyStockDelta(current, delta));
+      if (delta.positions.length) {
+        setPositions((current) => ({ ...current, ...Object.fromEntries(delta.positions.map((row) => [row.article_code, row])) }));
+      }
+      return;
+    }
+    if (result.state) setState(result.state);
   }
 
   async function uploadPhoto(file: File | undefined) {
@@ -353,10 +431,10 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
       bitmap.close();
       const photo = canvas.toDataURL('image/jpeg', .75).split(',')[1];
       const response = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operation: 'photo', article: selected.id, photo }) });
+        body: JSON.stringify({ operation: 'photo', article: selected.id, photo, patch: 1 }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Foto opslaan is mislukt.');
-      setState(result.state);
+      absorb(result);
       setNotice('Etiketfoto opgeslagen.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Foto opslaan is mislukt.');
@@ -392,12 +470,12 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
           const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
           pending.current = { key, id: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` };
         }
-        payload = { ...input, mutationId: pending.current.id, photo };
+        payload = { ...input, mutationId: pending.current.id, photo, patch: 1 };
       }
       const response = await fetch(demo ? `${api}?demo=1` : api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Opslaan is mislukt.');
-      setState(result.state);
+      absorb(result);
       if (newArticle) {
         const article = result.state.workshop.find((item: StockArticle) => item.id === result.id);
         select(article, false);
@@ -409,7 +487,7 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
         pending.current = null;
         setLastMovement({ move: result.movement, article: selected, file });
         setMovementPhoto(undefined);
-        setLocation(result.state.bins.find((bin: StockBin) =>
+        setLocation((result.delta?.bins ?? result.state.bins).find((bin: StockBin) =>
           bin.article === input.article && bin.shelf === input.shelf && bin.box === input.box));
         movementForm.current?.reset();
       }
@@ -439,6 +517,8 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
           <Link key={id} href={inventoryHref(id, demo)} aria-current={view === id ? 'page' : undefined}>{t(label)}</Link>
         ))}
       </nav>
+      {view === 'products' && !demo && <PendingCounts reload={counted} canSkip={canEditPrice}
+        onCount={(shelf, box) => { setLiveBin({ shelf, box }); setLive(true); }} />}
       {scanStatus && <p className={styles.muted} role="status">{scanStatus.startsWith('Gescand:') ? scanStatus.replace('Gescand', t('Gescand')) : t(scanStatus)}</p>}
       {unknownScan?.to && unknownScan.to === selected.id && <p className={styles.notice}>
         <button type="button" className={styles.primary} disabled={linking} onClick={async () => {
@@ -473,14 +553,26 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
         <section className={styles.panel} aria-label={t("Artikelen")}>
           <form className={styles.search} onSubmit={(event) => {
             event.preventDefault();
-            if (!fullCatalog) return;
+            if (!fullCatalog || !needle) return;
+            // A hand terminal's Enter means "the next scan follows": empty the box. A person keeps their query.
+            if (wedge.current && openScanned(query)) return;
             const code = stockCode(query);
             const exact = articles.filter((article) => [article.id, article.sku].some((value) => value.toUpperCase() === code));
-            if (needle && exact.length === 1) { setCategory(''); setQuery(code); setPage(0); select(exact[0]); }
-            else if (needle && filtered.length === 1) select(filtered[0]);
+            const learned = scanned ? byId.get(scanned) : undefined;
+            if (exact.length === 1) { setCategory(''); setQuery(code); setPage(0); select(exact[0]); }
+            else if (learned) { setCategory(''); setPage(0); select(learned); }
+            else if (filtered.length === 1) select(filtered[0]);
           }}>
             <label htmlFor="stock-search" className={styles.srOnly}>{t("Zoek of scan een artikel")}</label>
-            <input id="stock-search" ref={search} value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} placeholder={t("Zoek op artikel, SKU of locatie")} />
+            <input id="stock-search" ref={search} value={query} onChange={(event) => {
+              const burst = wedgeTyping(typed.current, event.target.value, performance.now());
+              typed.current = { at: burst.at, run: burst.run };
+              wedge.current = burst.wedge;
+              setPage(0);
+              // A hand terminal that sends no Enter: once the burst is a code we know, open it and clear the box.
+              if (burst.wedge && openScanned(stripScanSuffix(event.target.value))) return;
+              setQuery(stripScanSuffix(event.target.value));
+            }} placeholder={t("Zoek op artikel, SKU of locatie")} />
             <button type="button" className={styles.secondary} disabled={!fullCatalog} onClick={() => setCamera('scan')}><ScanLine size={16} /> Scan QR / barcode</button>
           </form>
           <label className={styles.categoryFilter}>{t('Categorie')}
@@ -643,23 +735,40 @@ export default function KeyForCarsStock({ initialCatalog, demo, view, canLinkInv
         document.body,
       )}
       {bulk && <StockBulkCount state={state} articles={articles} barcodes={barcodes} demo={demo} onClose={() => setBulk(false)} onSaved={(next, saved) => {
-        setState(next);
+        absorb(next);
         setBulk(false);
         setNotice(`${saved} tellingen opgeslagen.`);
       }} />}
       {live && <StockLiveCount resolve={(code) => codeIndex.get(code) ?? null} byId={byId} articles={articles} bins={state.bins} demo={demo}
-        onClose={() => setLive(false)}
+        initial={liveBin}
+        onClose={() => { setLive(false); setLiveBin(undefined); }}
         onSaved={(next, saved) => {
-          setState(next);
+          absorb(next);
           setLive(false);
+          setLiveBin(undefined);
+          setCounted((value) => value + 1);
           setNotice(`${saved} tellingen opgeslagen.`);
         }}
         onLink={demo ? undefined : linkBarcode} />}
-      {camera && <StockCamera onClose={() => setCamera(undefined)} onPhoto={(file) => {
-        setCamera(undefined);
-        if (camera === 'scan') void scanPhoto(file);
-        else setMovementPhoto(file);
-      }} />}
+      {camera && <StockCamera onClose={() => setCamera(undefined)}
+        onCodes={camera === 'scan' ? (found) => {
+          const read = readCodes(found);
+          // Nothing to go on: keep scanning, but say why a code that did come through was dropped.
+          if (!read.codes.length) {
+            if (read.misread) setScanStatus(MISREAD);
+            return read.misread ? MISREAD : false;
+          }
+          setCamera(undefined);
+          setScanReview(false);
+          setUnknownScan(undefined);
+          applyScan(read.codes);
+          return true;
+        } : undefined}
+        onPhoto={(file) => {
+          setCamera(undefined);
+          if (camera === 'scan') void scanPhoto(file);
+          else setMovementPhoto(file);
+        }} />}
     </div>
   );
 }

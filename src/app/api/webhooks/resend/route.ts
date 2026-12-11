@@ -31,8 +31,10 @@ export async function POST(request: Request) {
   if (!mail || !mail.from) return NextResponse.json({ ok: true, ignored: 'unreadable' });
 
   /* Our own outbound address, bounces and auto-replies never become conversations. */
-  const own = (process.env.MAIL_FROM ?? '').match(/<([^>]+)>/)?.[1]?.toLowerCase() ?? (process.env.MAIL_FROM ?? '').toLowerCase();
-  if ((own && mail.from === own) || isAutomated(mail)) return NextResponse.json({ ok: true, ignored: 'automated' });
+  // Order mails leave as MAIL_FROM, inbox replies as INBOX_FROM: a forwarded copy of either is not a customer message.
+  const address = (value: string | undefined) => (value ?? '').match(/<([^>]+)>/)?.[1]?.toLowerCase() ?? (value ?? '').toLowerCase();
+  const own = [address(process.env.MAIL_FROM), address(process.env.INBOX_FROM)].filter(Boolean);
+  if (own.includes(mail.from) || isAutomated(mail)) return NextResponse.json({ ok: true, ignored: 'automated' });
 
   const body = stripQuoted(mail.text) || mail.text.trim();
   if (!body && !mail.attachments.length) return NextResponse.json({ ok: true, ignored: 'empty' });
