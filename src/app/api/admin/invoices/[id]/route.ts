@@ -29,10 +29,10 @@ function text(value: unknown, max: number): string | null {
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
-function money(value: unknown): number | null {
+function money(value: unknown, allowNegative = false): number | null {
   if (value === null || value === undefined || value === '') return 0;
   const n = typeof value === 'number' ? value : Number(String(value).replace(',', '.'));
-  return Number.isFinite(n) && n >= 0 && n < 100_000_000 ? Math.round(n * 100) / 100 : null;
+  return Number.isFinite(n) && (allowNegative || n >= 0) && Math.abs(n) < 100_000_000 ? Math.round(n * 100) / 100 : null;
 }
 
 interface LineInput extends JobInvoiceLineSource {
@@ -50,7 +50,8 @@ function readLine(raw: unknown): LineInput | null {
   if (!description) return null;
 
   const quantity = money(r.quantity) ?? 0;
-  const unitPrice = money(r.unitPrice);
+  // A negative unit price is a Korting / Afronding line (a webshop coupon, a cent of rounding, a credit line).
+  const unitPrice = money(r.unitPrice, true);
   const discount = money(r.discount) ?? 0;
   const vatRate = money(r.vatRate);
   if (quantity <= 0 || unitPrice === null || vatRate === null) return null;
@@ -133,8 +134,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   let vatTotal = 0;
   for (const l of goodLines) {
     const base = l.quantity * l.unitPrice - l.discount;
-    /* Same guard as the create route: a discount above its line would credit money. */
-    if (base < 0) return NextResponse.json({ error: 'Een korting is hoger dan de regel zelf' }, { status: 400 });
+    /* A discount above its own (positive) line would credit money through a field meant to reduce one. */
+    if (l.unitPrice >= 0 && base < 0) return NextResponse.json({ error: 'Een korting is hoger dan de regel zelf' }, { status: 400 });
     subtotal += base;
     vatTotal += base * (l.vatRate / 100);
   }

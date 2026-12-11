@@ -20,6 +20,8 @@ export interface InvoiceRow {
   status: 'concept' | 'verzonden' | 'betaald';
   technician_name: string | null;
   logo: string | null;
+  /** Aantal verstuurde betalingsherinneringen (0160); bepaalt welke stap het menu aanbiedt. */
+  reminder_count?: number;
   job?: {
     id: string;
     car_make: string | null;

@@ -26,8 +26,9 @@ export default async function FacturenPage() {
       client_city,
       client_email,
       client_phone,
-      total, 
+      total,
       status,
+      reminders:sales_invoice_reminders ( count ),
       technician:technician_id ( name ),
       job:job_id (
         id,
@@ -58,8 +59,8 @@ export default async function FacturenPage() {
    */
 
   let { data, error }: { data: unknown; error: { message: string } | null } = await query;
-  // Before migration 0144 there is no due_date column: read the list without it instead of showing an error.
-  if (error && /due_date/.test(error.message)) {
+  // Before migration 0144 there is no due_date column, before 0160 no reminders table: read the list without them instead of showing an error.
+  if (error && /due_date|sales_invoice_reminders/.test(error.message)) {
     ({ data, error } = await supabase.from('sales_invoices').select(`id, invoice_number, issue_date, client_name, client_city, client_email, client_phone, total, status, technician:technician_id ( name ), job:job_id ( id, car_make, car_model, kenteken, service_type )`).order('created_at', { ascending: false }).limit(300));
   }
 
@@ -67,10 +68,12 @@ export default async function FacturenPage() {
   const rows = ((data ?? []) as unknown as Record<string, unknown>[]).map((r) => {
     const job = (Array.isArray(r.job) ? r.job[0] : r.job) as { car_make?: string | null } | null;
     const tech = (Array.isArray(r.technician) ? r.technician[0] : r.technician) as { name?: string } | null;
+    const reminders = (Array.isArray(r.reminders) ? r.reminders[0] : r.reminders) as { count?: number } | null;
     return {
       ...(r as object),
       job,
       technician_name: tech?.name ?? null,
+      reminder_count: reminders?.count ?? 0,
       logo: getBrandLogo(job?.car_make ?? null),
     } as never;
   });

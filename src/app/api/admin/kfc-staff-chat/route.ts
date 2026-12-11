@@ -5,15 +5,31 @@ import { reviewAgentIds } from '../../../../../supabase/functions/_shared/kfcCal
 import { DEMO_BOT_AGENT } from '@/lib/kfcDemoBotRules';
 import { askLocalStaffModel, wrongLanguage } from '@/lib/kfcLocalStaffModel';
 import { WAREHOUSE } from '@/config/install';
-import { requireWarehouseUserApi, seesPrices } from '@/lib/crmSession';
+import { requireWarehouseUserApi, seesPrices, type CrmUser } from '@/lib/crmSession';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
+import { assistantConfigured, runAssistant, type AssistantAnswer, type AssistantHistoryTurn } from '@/lib/staffAssistant/agent';
+import { overDailyBudget } from '@/lib/staffAssistant/log';
+import type { AssistantContext } from '@/lib/staffAssistant/types';
 
 /*
- * Staff assistant. Read-only: it looks things up and reports, it never writes
- * to the CRM or sends anything to a customer channel. Roles are checked here,
- * on the server, from the signed-in session. Filters come from the
- * deterministic parser in kfcStaffFilters.ts; the local model only picks an
- * intent or answers small talk, and its output never reaches a query.
+ * Staff assistant (Teamassistent).
+ *
+ * Claude answers with the CRM as its tools (src/lib/staffAssistant). This route
+ * only establishes who is asking and from where, and decides between the model
+ * and the deterministic parser underneath it.
+ *
+ * Roles come from the signed-in session, here, on the server: office =
+ * owner/kantoor, warehouse = magazijn/inpak. A warehouse user is not sent the
+ * office tools at all, and every euro amount is stripped from what does come
+ * back (agent.ts).
+ *
+ * Nothing in this route writes to the CRM. An action the assistant worked out
+ * comes back as a proposal and is executed only by ./confirm, after a person
+ * pressed the button.
+ *
+ * The parser below is the fallback: no ANTHROPIC_API_KEY, the daily budget
+ * spent, or a failed model call. It is the assistant this install had before
+ * and it keeps working on its own.
  */
 export async function POST(request: Request) {
   if (!WAREHOUSE) return new Response(null, { status: 404 });
@@ -22,9 +38,50 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const message = typeof body?.message === 'string' ? body.message.trim() : '';
   const english = body?.language === 'en';
-  const say = (en: string, nl: string) => english ? en : nl;
-  const reply = (text: string, href?: string) => Response.json({ text, href }, { headers: { 'Cache-Control': 'no-store' } });
   if (!message || message.length > 600) return new Response(null, { status: 400 });
+  const say = (en: string, nl: string) => english ? en : nl;
+  const json = (answer: AssistantAnswer) => Response.json(answer, { headers: { 'Cache-Control': 'no-store' } });
+
+  const history: AssistantHistoryTurn[] = Array.isArray(body?.history)
+    ? (body.history as unknown[])
+      .map((turn) => turn as Record<string, unknown>)
+      .filter((turn) => (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string')
+      .map((turn) => ({ role: turn.role as 'user' | 'assistant', content: String(turn.content) }))
+    : [];
+
+  const context = (body?.context ?? {}) as Record<string, unknown>;
+  const ctx: AssistantContext = {
+    user,
+    role: seesPrices(user) ? 'office' : 'warehouse',
+    english,
+    ...(typeof context.path === 'string' ? { path: context.path.slice(0, 200) } : {}),
+    ...(typeof context.recordType === 'string' ? { recordType: context.recordType.slice(0, 40) } : {}),
+    ...(typeof context.recordId === 'string' ? { recordId: context.recordId.slice(0, 60) } : {}),
+  };
+
+  if (assistantConfigured()) {
+    // One sentence, so nobody wonders why the answers got shorter halfway through the day.
+    const spent = await overDailyBudget();
+    if (spent) {
+      const fallback = await deterministic(user, message, english, body?.history);
+      return json({ ...fallback, text: fallback.text + '\n' + say('(The assistant\'s daily budget is spent; this is the basic lookup.)', '(Het dagbudget van de assistent is op; dit is de eenvoudige opzoekfunctie.)') });
+    }
+    const answer = await runAssistant(message, history, ctx);
+    if (answer) return json(answer);
+  }
+
+  return json(await deterministic(user, message, english, body?.history));
+}
+
+/*
+ * The deterministic parser, unchanged: filters out of kfcStaffFilters, fixed
+ * reports out of kfcStaffReports, and the small local model (when
+ * KFC_LOCAL_MODEL is set) only ever picking an intent -- its output never
+ * reaches a query.
+ */
+async function deterministic(user: CrmUser, message: string, english: boolean, rawHistory: unknown): Promise<{ text: string; href?: string }> {
+  const say = (en: string, nl: string) => english ? en : nl;
+  const reply = (text: string, href?: string) => ({ text, href });
   const office = seesPrices(user);
   const db = createSupabaseAdminClient();
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Amsterdam' }).format(new Date());
@@ -42,7 +99,7 @@ export async function POST(request: Request) {
   const filtered = !!(query.period || query.periodIssue || query.fulfilment || query.shop || query.channel || query.category || (query.sku && !skuLookup));
   const wantsReport = !summary && !draft && !directOrder && !skuLookup && !catalogCount && query.topics.length > 0 && (query.reportCue || filtered);
   const routed = wantsReport || catalogCount || summary || draft || directOrder || skuLookup ? null :
-    await askLocalStaffModel(message, body?.history, english).catch(() => null);
+    await askLocalStaffModel(message, rawHistory, english).catch(() => null);
 
   try {
     const routedReport = (reportIntents as readonly string[]).includes(routed?.intent ?? '') ? routed!.intent as ReportIntent : undefined;

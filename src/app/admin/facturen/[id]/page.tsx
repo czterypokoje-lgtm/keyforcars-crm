@@ -5,7 +5,8 @@ import { notFound } from 'next/navigation';
 import { OFFICE_ROLES, requireCrmUser } from '@/lib/crmSession';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import PrintButton from './PrintButton';
-import { invoiceDueDateOf } from '@/lib/invoiceDue';
+import { invoiceDay, invoiceDueDateOf, invoiceDueDay, invoiceToday } from '@/lib/invoiceDue';
+import { nextReminderStep, reminderLabel } from '@/lib/invoiceReminder';
 import StudioPrintBar from './StudioPrintBar';
 import styles from './invoice.module.css';
 
@@ -73,7 +74,7 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
 
   const supabase = await createSupabaseServerClient();
-  const [{ data: invoice, error }, { data: lines }, { data: creditedWith }] = await Promise.all([
+  const [{ data: invoice, error }, { data: lines }, { data: creditedWith }, remindersRead] = await Promise.all([
     supabase.from('sales_invoices').select('*').eq('id', id).maybeSingle(),
     supabase
       .from('sales_invoice_lines')
@@ -89,6 +90,12 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
       .order('created_at')
       .limit(1)
       .maybeSingle(),
+    /* De verstuurde betalingsherinneringen (0160). Zonder die migratie: geen lijst, geen knop. */
+    supabase
+      .from('sales_invoice_reminders')
+      .select('id, step, sent_at, sent_to')
+      .eq('invoice_id', id)
+      .order('sent_at'),
   ]);
 
   if (error || !invoice) notFound();
@@ -99,14 +106,38 @@ export default async function FactuurPage({ params }: { params: Promise<{ id: st
   /* Deze factuur is zelf een creditfactuur / is al gecrediteerd. */
   const isCredit = !!inv.credit_of_invoice_id;
   const credited = (creditedWith ?? null) as { id: string; invoice_number: string | null } | null;
-  const canCredit = !!user.role && OFFICE_ROLES.includes(user.role) && !isCredit && !credited && inv.status !== 'concept';
+  const office = !!user.role && OFFICE_ROLES.includes(user.role);
+  const canCredit = office && !isCredit && !credited && inv.status !== 'concept';
+
+  /* Herinneringen: alleen kantoor, alleen op een verzonden factuur die niet gecrediteerd is.
+     Of hij echt nog openstaat weet de route (grootboek, 0093); die weigert desnoods. */
+  const reminders = (remindersRead.error ? [] : remindersRead.data ?? []) as { id: string; step: number; sent_at: string; sent_to: string }[];
+  const canRemind = office && !remindersRead.error && !isCredit && !credited && inv.status === 'verzonden';
+  const nextReminder = canRemind ? nextReminderStep(reminders.length) : null;
+  const overdue = invoiceDueDay(inv) < invoiceDay(invoiceToday());
 
   return (
     <div className={styles.page}>
       {/* Only the on-screen controls change; the printed sheet below is the same markup in both looks. */}
       {STUDIO_UI
-        ? <StudioPrintBar invoiceId={inv.id} status={inv.status} clientEmail={inv.client_email} canCredit={canCredit} credited={!!credited} />
-        : <PrintButton invoiceId={inv.id} status={inv.status} canCredit={canCredit} credited={!!credited} />}
+        ? <StudioPrintBar invoiceId={inv.id} status={inv.status} clientEmail={inv.client_email} canCredit={canCredit} credited={!!credited} nextReminder={nextReminder} overdue={overdue} />
+        : <PrintButton invoiceId={inv.id} status={inv.status} canCredit={canCredit} credited={!!credited} nextReminder={nextReminder} overdue={overdue} />}
+
+      {/* Wat er aan deze klant is aangemaand. Staat in styles.bar: op papier verborgen, de factuur zelf blijft schoon. */}
+      {reminders.length > 0 && (
+        <div className={styles.bar}>
+          <div style={{ width: '100%', fontSize: 12.5, color: '#4b5563' }}>
+            <strong style={{ color: '#374151' }}><PreviewText>{'Verstuurde herinneringen'}</PreviewText></strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {reminders.map((r) => (
+                <li key={r.id}>
+                  {DATE.format(new Date(r.sent_at))} — <PreviewText>{reminderLabel(r.step)}</PreviewText> → {r.sent_to}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       <div className={styles.sheet} id="invoice-sheet">
         <div className={styles.top}>

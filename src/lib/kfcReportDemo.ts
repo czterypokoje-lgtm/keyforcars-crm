@@ -16,10 +16,9 @@ export function webshopReportDemo(): Awaited<ReturnType<typeof reports>> {
     cost_cents: sale.cost ?? 0, priced_revenue_cents: sale.cost === null ? 0 : sale.revenue,
     missing_cost_rows: sale.cost === null ? 1 : 0,
     refunds_cents: sale.orderId === 'demo-104' ? 6000 : 0,
-    returned_cost_cents: sale.orderId === 'demo-104' ? 2200 : 0,
   }));
   return {
-    sales, margin, refundDetails,
+    margin, refundDetails,
     stock: { value_cents: 0, articles_with_stock: 0, unpriced: 0, catalogue: 0, dead: [], dead_units: 0 },
     aging: { open: 0, overdue: 0, not_due: 0, d1_30: 0, d31_60: 0, d61_90: 0, d90p: 0 },
   };

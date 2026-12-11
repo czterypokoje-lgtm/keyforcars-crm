@@ -33,6 +33,10 @@ const nl = {
     returns: 'Retour', order_status: 'Bestelstatus', key_types: 'Sleutels en wat wij doen', company: 'Bedrijf', other: 'Overig',
   } as Record<Topic, string>,
   confirm: 'Bevestigen', edit: 'Bewerken', retire: 'Laten vervallen',
+  learnedTitle: 'Geleerd door de assistent',
+  learnedIntro: 'Dit stelde de teamassistent voor tijdens een gesprek met een collega. Hij zegt er niets van tegen wie dan ook zolang het hier staat. Bevestig het, pas het aan, of laat het vervallen.',
+  learnedEmpty: 'De assistent heeft nog niets voorgesteld.',
+  learnedBy: 'Voorgesteld door', learnedEvidence: 'Uit het gesprek', adjust: 'Aanpassen',
   newTitle: 'Antwoord toevoegen', editTitle: 'Antwoord bewerken',
   formHint: 'Schrijf het antwoord zoals de assistent het moet zeggen. Een regel zegt hoe de assistent zich gedraagt, bijvoorbeeld: "noem nooit een aankomsttijd".',
   save: 'Opslaan', saving: 'Opslaan…', cancel: 'Annuleren',
@@ -57,6 +61,10 @@ const en: typeof nl = {
     returns: 'Returns', order_status: 'Order status', key_types: 'Keys and what we do', company: 'Company', other: 'Other',
   },
   confirm: 'Confirm', edit: 'Edit', retire: 'Retire',
+  learnedTitle: 'Learned by the assistant',
+  learnedIntro: 'The team assistant proposed this during a conversation with a colleague. It says none of this to anyone while it sits here. Confirm it, adjust it, or let it lapse.',
+  learnedEmpty: 'The assistant has not proposed anything yet.',
+  learnedBy: 'Proposed by', learnedEvidence: 'From the conversation', adjust: 'Adjust',
   newTitle: 'Add Answer', editTitle: 'Edit Answer',
   formHint: 'Write the answer the way the assistant should say it. A rule says how the assistant behaves, for example: "never name an arrival time".',
   save: 'Save', saving: 'Saving…', cancel: 'Cancel',
@@ -68,20 +76,32 @@ const en: typeof nl = {
 interface Form { key: string | null; topic: string; question: string; answer: string; rule: string; status: 'confirmed' | 'proposed' | 'unknown' }
 type Filter = 'all' | 'open' | 'confirmed';
 
+/** A proposal the team assistant wrote itself (tool `remember`, keys under `kfc.assistant.`). */
+export interface LearnedRow {
+  key: string; topic: string; question: string; answer: string | null; rule: string | null;
+  source: string | null; evidence: string | null; proposed_at: string | null;
+}
+
 const formOf = (row: KnowledgeRow, status?: Form['status']): Form => ({
   key: row.key, topic: row.topic, question: row.question, answer: row.answer ?? '', rule: row.rule ?? '',
   status: status ?? (row.status === 'confirmed' ? 'confirmed' : row.status === 'unknown' ? 'unknown' : 'proposed'),
 });
 const isOpen = (row: KnowledgeRow) => row.status === 'proposed' || row.status === 'unknown';
+/* Confirming is the usual decision, so the form opens on it; the office can still pick another status. */
+const learnedForm = (row: LearnedRow): Form => ({
+  key: row.key, topic: row.topic, question: row.question,
+  answer: row.answer ?? '', rule: row.rule ?? '', status: 'confirmed',
+});
 
 function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: ReactNode }) {
   return <div className="grid gap-1.5"><Label htmlFor={htmlFor}>{label}</Label>{children}</div>;
 }
 
-export default function KnowledgeList({ initial }: { initial: KnowledgeView | null }) {
+export default function KnowledgeList({ initial, learned: initialLearned = [] }: { initial: KnowledgeView | null; learned?: LearnedRow[] }) {
   const { english } = usePreviewLanguage();
   const t = english ? en : nl;
   const [view, setView] = useState(initial);
+  const [learned, setLearned] = useState(initialLearned);
   const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
@@ -121,6 +141,10 @@ export default function KnowledgeList({ initial }: { initial: KnowledgeView | nu
         return false;
       }
       setView(data as KnowledgeView);
+      // Decided: it leaves "Learned by the assistant" and takes its place in the table below.
+      if (typeof body.key === 'string' && body.status !== 'proposed') {
+        setLearned((rows) => rows.filter((row) => row.key !== body.key));
+      }
       return true;
     } catch {
       setMessage(t.errors.generic);
@@ -170,6 +194,27 @@ export default function KnowledgeList({ initial }: { initial: KnowledgeView | nu
 
       {!view.ready && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">{t.notReady}</p>}
       {message && !form && <p role="status" className="text-destructive text-sm">{message}</p>}
+
+      <section className="grid gap-2 rounded-lg border p-3" data-testid="answers-learned">
+        <h2 className="text-base font-semibold">{t.learnedTitle}</h2>
+        <p className="text-muted-foreground max-w-3xl text-sm">{t.learnedIntro}</p>
+        {!learned.length && <p className="text-muted-foreground text-sm">{t.learnedEmpty}</p>}
+        {learned.map((row) => (
+          <div key={row.key} className="grid gap-2 border-t pt-2 sm:flex sm:items-start sm:justify-between sm:gap-4">
+            <div className="grid gap-0.5 text-sm">
+              <span className="font-medium">{row.answer ?? row.rule}</span>
+              <span className="text-muted-foreground text-xs">{t.topics[row.topic as Topic] ?? row.topic} · {row.question}</span>
+              <span className="text-muted-foreground text-xs">{t.learnedBy}: {row.source ?? row.proposed_at?.slice(0, 10) ?? '—'}</span>
+              {row.evidence && <span className="text-muted-foreground mt-1 border-l pl-2 text-xs italic">{t.learnedEvidence}: {row.evidence}</span>}
+            </div>
+            <div className="flex shrink-0 gap-1.5">
+              <Button size="sm" disabled={busy} onClick={() => void send({ ...learnedForm(row) })}>{t.confirm}</Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => show(learnedForm(row))}>{t.adjust}</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void send({ ...learnedForm(row), status: 'retired' })}>{t.retire}</Button>
+            </div>
+          </div>
+        ))}
+      </section>
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span data-testid="answer-counts">{t.counts(confirmed, open)}</span>

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ColumnDef } from '@tanstack/react-table';
 import { cn } from 'cn';
-import { CheckCircle, Mail, MoreHorizontal, Send } from 'lucide-react';
+import { BellRing, CheckCircle, Mail, MoreHorizontal, Send } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { DataTableFeatures } from '@/lib/data-table-features';
+import { nextReminderStep, reminderLabel } from '@/lib/invoiceReminder';
 
 import {
   bucketLabel, bucketMeta, carOf, dateFormatter, type InvoiceRow, invoiceBucket, invoiceDueDate, isOverdue, MONEY,
@@ -43,6 +44,7 @@ function RowActions({ row, t }: { row: InvoiceRow; t: T }) {
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [note, setNote] = React.useState('');
+  const nextStep = nextReminderStep(row.reminder_count ?? 0);
 
   /* Sends the PDF from the CRM (POST .../send), not the user's mail program. */
   async function sendByMail() {
@@ -52,6 +54,26 @@ function RowActions({ row, t }: { row: InvoiceRow; t: T }) {
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.error ?? String(response.status));
       setNote(`${t('Verstuurd naar')} ${body?.to ?? row.client_email}`);
+      router.refresh();
+    } catch (e) {
+      setFailed(true); setNote(e instanceof Error ? e.message : '');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* Betalingsherinnering met de factuur erbij; de stap bepaalt de server uit wat er al uit is. */
+  async function remind(step: number) {
+    const late = isOverdue(row);
+    if (!confirm(late ? `${t(reminderLabel(step))} ${t('sturen naar')} ${row.client_email}?` : `${t('Deze factuur is nog niet vervallen.')} ${t(reminderLabel(step))} ${t('toch sturen')}?`)) return;
+    setBusy(true); setFailed(false); setNote('');
+    try {
+      const response = await fetch(`/api/admin/invoices/${row.id}/remind`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: !late }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.error ?? String(response.status));
+      setNote(`${body?.subject ?? t(reminderLabel(step))} → ${body?.to ?? row.client_email}`);
       router.refresh();
     } catch (e) {
       setFailed(true); setNote(e instanceof Error ? e.message : '');
@@ -107,6 +129,10 @@ function RowActions({ row, t }: { row: InvoiceRow; t: T }) {
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled={busy} onSelect={() => void sendByMail()}><Mail /> {t('E-mail sturen')}</DropdownMenuItem>
+              {/* Welke herinnering aan de beurt is; row.reminder_count ontbreekt tot de lijst hem meeleest, dan is dat stap 1. */}
+              {row.status === 'verzonden' && nextStep != null && (
+                <DropdownMenuItem disabled={busy} onSelect={() => void remind(nextStep)}><BellRing /> {t(reminderLabel(nextStep))}</DropdownMenuItem>
+              )}
             </>
           )}
         </DropdownMenuContent>

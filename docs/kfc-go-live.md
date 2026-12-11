@@ -147,6 +147,7 @@ Eksik olan kod değil, kurulum ve bağlantılar. Sırayla gidin; her bölüm bir
 10. `curl -s https://<crm>/api/health` → 200. 503 ise gövde hangi kontrolün düştüğünü söyler (veritabanı, install işareti, mağaza başına son webhook / son reconcile, bekleyen olaylar). Aynı adres uptime monitöre verilir.
 11. Facturen: concept oluştur (numarasız), "Verzonden" yap → sıradaki I-numarası; "Creditfactuur maken" → aynı seride credit, müşteri bakiyesi 0.
 12. Veritabanında bugün çalıştırılması gereken SQL, sırayla, deploy yeşil olduktan sonra: `0154_invoice_number_on_issue.sql`, `0155_sales_credit_invoice.sql`, `0157_kfc_integrity.sql` (NOTICE çıktısındaki tekrar eden SKU'lar elle temizlenir), `0158_kfc_blind_receiving.sql` (kör teslim alma açık başlar; Instellingen'den kapatılabilir), `0159_kfc_pending_counts.sql`.
+12b. İkinci deploy sonrası, tek dosya: `supabase/kfc_apply_0160-0164.sql` (betalingsherinnering 0160, siparişten fatura 0161, Teamassistent 0162 + bilgi/öğrenme 0163, rapor düzeltmeleri 0164). Ardından `node scripts/kfc-seed-assistant-docs.mjs > /tmp/docs.sql` çıktısını da çalıştırın (asistanın el kitabı bilgisi). Vercel env: `ANTHROPIC_API_KEY`; isteğe bağlı `KFC_ASSISTANT_DAILY_BUDGET_CENTS` (varsayılan 1500).
 13. Inkoop zinciri: siparişsiz fatura satırı kaydet → Inkoop'ta "Van inkoopfactuur …" order görünür → magazijn olarak teslim al (beklenen adet gizli) → fazla/eksik sayımda kantoor'da "Afwijkingen bij ontvangst" → Voorraad'da "Te tellen na ontvangst" kartından raf sayımı → fatura "Boeken".
 
 ---

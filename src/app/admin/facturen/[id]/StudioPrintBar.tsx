@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { ArrowLeft, Mail, Pencil, Printer, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, BellRing, Mail, Pencil, Printer, Trash2, Undo2 } from 'lucide-react';
+
+import { reminderLabel } from '@/lib/invoiceReminder';
 
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -28,7 +30,7 @@ const STATUS_LABEL: Record<Status, string> = {
  * surface because the sheet page is deliberately light whatever the CRM theme
  * is, and token-coloured buttons need a matching ground to stay readable.
  */
-export default function StudioPrintBar({ invoiceId, status, clientEmail, canCredit = false, credited = false }: {
+export default function StudioPrintBar({ invoiceId, status, clientEmail, canCredit = false, credited = false, nextReminder = null, overdue = false }: {
   invoiceId: string;
   status: Status;
   clientEmail?: string | null;
@@ -36,6 +38,10 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail, canCred
   canCredit?: boolean;
   /** A creditfactuur already reverses this one: nothing about it changes any more. */
   credited?: boolean;
+  /** Which reminder step is next (1-3), or null when none may be sent. */
+  nextReminder?: number | null;
+  /** Past the due date: a reminder on an invoice that is not needs the office to confirm. */
+  overdue?: boolean;
 }) {
   const router = useRouter();
   const { t } = usePreviewLanguage();
@@ -66,6 +72,25 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail, canCred
     if (!response || !response.ok) { setError(body?.error ?? 'Versturen mislukt.'); setMailing(false); return; }
     setMailed(`Verstuurd naar ${body?.to ?? clientEmail ?? ''}`);
     if (current === 'concept') setCurrent('verzonden');
+    setMailing(false);
+    router.refresh();
+  }
+
+  /* Betalingsherinnering: stap 1/2/3 bepaalt de server zelf uit wat er al uit is.
+     Nog niet vervallen? Dan vraagt de knop om een expliciet "toch sturen". */
+  async function remind() {
+    const label = reminderLabel(nextReminder ?? 1);
+    const ask = overdue
+      ? `${label} sturen naar ${clientEmail}?`
+      : `Deze factuur is nog niet vervallen. ${label} toch sturen naar ${clientEmail}?`;
+    if (!confirm(ask)) return;
+    setMailing(true); setError(''); setMailed('');
+    const response = await fetch(`/api/admin/invoices/${invoiceId}/remind`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: !overdue }),
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    if (!response || !response.ok) { setError(body?.error ?? 'Herinnering versturen mislukt.'); setMailing(false); return; }
+    setMailed(`${body?.subject ?? label} verstuurd naar ${body?.to ?? clientEmail ?? ''}`);
     setMailing(false);
     router.refresh();
   }
@@ -149,6 +174,11 @@ export default function StudioPrintBar({ invoiceId, status, clientEmail, canCred
           <Button size="sm" variant="outline" disabled={mailing || !clientEmail} title={clientEmail ? `Stuur de pdf naar ${clientEmail}` : 'Geen e-mailadres op de factuur'} onClick={() => void sendByMail()}>
             <Mail data-icon="inline-start" />{mailing ? 'Versturen…' : 'E-mail sturen'}
           </Button>
+          {nextReminder != null && (
+            <Button size="sm" variant="outline" disabled={mailing || !clientEmail} title={clientEmail ? `Stuur ${reminderLabel(nextReminder)} naar ${clientEmail}` : 'Geen e-mailadres op de factuur'} onClick={() => void remind()}>
+              <BellRing data-icon="inline-start" />{t(reminderLabel(nextReminder))}
+            </Button>
+          )}
           {canCredit && (
             <Button variant="outline" size="sm" disabled={crediting} title="Draai deze factuur terug met een creditfactuur" onClick={() => void makeCredit()}>
               <Undo2 data-icon="inline-start" />{t(crediting ? 'Creditfactuur maken…' : 'Creditfactuur maken')}

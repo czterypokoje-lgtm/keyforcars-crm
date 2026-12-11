@@ -13,7 +13,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { receiveLocations, returnPanel } from '@/lib/kfcReturns';
 import { shopCustomerOfOrder } from '@/lib/kfcShopCustomers';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { FulfilmentBadge, OrderLines, OrderNote } from '../OrderParts';
+import { InvoiceFromOrder } from '../InvoiceFromOrder';
 import { ReturnPanel } from '../ReturnPanel';
 
 // Formatters live here, not in the client module: a server component cannot call a client export.
@@ -38,6 +40,8 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   const prices = seesPrices(user);
   // The buyer and their other orders (0151): an office screen, so only office roles get the link.
   const buyer = !sample && prices ? await shopCustomerOfOrder(order.id) : null;
+  // The verkoopfactuur made from this order (migration 0161); office only, and never for a sample.
+  const invoice = !sample && prices ? await orderInvoice(order.id) : null;
   const trackingCode = !sample && order.carrier !== 'eigen' ? order.tracking_code : null;
   const viaPostnl = order.carrier === 'postnl';
   const tracking = trackingCode && !viaPostnl && (await searchParams).tracking === '1'
@@ -59,6 +63,17 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
       {sample && <p className="text-muted-foreground rounded-lg border border-dashed px-3 py-2 text-xs">Voorbeeldbestelling. Picken en verzenden werken zodra de echte bestellingen van de webshops zijn geïmporteerd.</p>}
       <OrderLines order={order} canAct={!sample} />
       {!sample && <OrderNote order={order} canEdit={prices} />}
+      {!sample && prices && <Card>
+        <CardHeader className="pb-2"><CardTitle className="text-muted-foreground text-xs font-medium uppercase"><PreviewText>Factuur</PreviewText></CardTitle></CardHeader>
+        <CardContent className="text-sm">
+          {invoice ? <>
+            <Link className="underline underline-offset-2" href={`/admin/facturen/${invoice.id}`}>
+              <PreviewText>Factuur</PreviewText>: {invoice.invoice_number ?? 'Concept'} (<PreviewText>open</PreviewText>)
+            </Link>
+            <span className="text-muted-foreground"> · {invoice.status}</span>
+          </> : <InvoiceFromOrder orderId={order.id} />}
+        </CardContent>
+      </Card>}
       {returns && <ReturnPanel orderId={order.id} panel={returns} locations={locations} canBook={canBook} prices={prices} />}
       {trackingCode && viaPostnl && <p className="text-sm"><a className="underline" target="_blank" rel="noreferrer"
         href={postnlTrackUrl(trackingCode, order.country ?? null, 'ship_postcode' in order ? order.ship_postcode ?? null : null)}>Volg bij PostNL · {trackingCode}</a></p>}
@@ -80,6 +95,18 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
       </Card>}
     </div>
   );
+}
+
+/**
+ * The invoice made from this order, if any. A database without migration 0161
+ * has no such column: the screen then simply offers the button, and the POST
+ * is what says which migration to run.
+ */
+async function orderInvoice(orderId: string) {
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase.from('sales_invoices')
+    .select('id, invoice_number, status').eq('shop_order_id', orderId).is('credit_of_invoice_id', null).maybeSingle();
+  return data;
 }
 
 function sampleOrder(key: string): ShopOrder | null {

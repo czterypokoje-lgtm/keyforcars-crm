@@ -1,6 +1,7 @@
 'use client';
 
 import { PreviewText } from '@/app/admin/PreviewLanguage';
+import { reminderLabel } from '@/lib/invoiceReminder';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -26,6 +27,8 @@ export default function PrintButton({
   status,
   canCredit = false,
   credited = false,
+  nextReminder = null,
+  overdue = false,
 }: {
   invoiceId: string;
   status: Status;
@@ -33,6 +36,10 @@ export default function PrintButton({
   canCredit?: boolean;
   /** A creditfactuur already reverses this one: nothing about it changes any more. */
   credited?: boolean;
+  /** Which reminder step is next (1-3), or null when none may be sent. */
+  nextReminder?: number | null;
+  /** Past the due date; a reminder before that needs an explicit confirmation. */
+  overdue?: boolean;
 }) {
   const router = useRouter();
   const [current, setCurrent] = useState<Status>(status);
@@ -40,6 +47,29 @@ export default function PrintButton({
   const [error, setError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [crediting, setCrediting] = useState(false);
+  const [reminding, setReminding] = useState(false);
+  const [reminded, setReminded] = useState('');
+
+  /* Betalingsherinnering; de server bepaalt de stap uit wat er al uit is. */
+  async function remind() {
+    const label = reminderLabel(nextReminder ?? 1);
+    if (!confirm(overdue ? `${label} sturen?` : `Deze factuur is nog niet vervallen. ${label} toch sturen?`)) return;
+    setReminding(true); setError(''); setReminded('');
+
+    const response = await fetch(`/api/admin/invoices/${invoiceId}/remind`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: !overdue }),
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    if (!response || !response.ok) {
+      setError(body?.error ?? 'Herinnering versturen mislukt.');
+      setReminding(false);
+      return;
+    }
+
+    setReminded(`${body?.subject ?? label} verstuurd naar ${body?.to ?? ''}`);
+    setReminding(false);
+    router.refresh();
+  }
 
   /* Reverse an issued factuur with a second document; the server refuses a second one. */
   async function makeCredit() {
@@ -118,6 +148,7 @@ export default function PrintButton({
 
       <div className={styles.barRight}>
         {error && <span className={styles.statusError}>{error}</span>}
+        {reminded && <span className={styles.statusError} style={{ color: '#4b5563' }}>{reminded}</span>}
         {credited ? (
           /* Gecrediteerd: de status staat vast, de creditfactuur doet het werk. */
           <span className={`${styles.statusSelect} ${styles[`status_${current}`]}`}>
@@ -143,6 +174,11 @@ export default function PrintButton({
         <button type="button" className={styles.printBtn} onClick={() => window.print()}>
           Afdrukken / Opslaan als PDF
         </button>
+        {nextReminder != null && (
+          <button type="button" className={styles.editBtn} onClick={remind} disabled={reminding} title="Stuur een betalingsherinnering met de factuur erbij">
+            <PreviewText>{reminding ? 'Versturen…' : reminderLabel(nextReminder)}</PreviewText>
+          </button>
+        )}
         {canCredit && (
           <button type="button" className={styles.editBtn} onClick={makeCredit} disabled={crediting}>
             <PreviewText>{crediting ? 'Creditfactuur maken…' : 'Creditfactuur maken'}</PreviewText>
