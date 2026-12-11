@@ -33,10 +33,11 @@ const margin = (l: PickedLine) => {
   return price == null || l.cost_cents == null ? null : Math.round((price / 1.21 - l.cost_cents) * l.quantity);
 };
 
-export function PartsPicker({ text, plate, car, onCar, onPick }: {
-  text: CalendarText; plate: string; car: { make: string; model: string; year: string };
+export function PartsPicker({ text, plate, car, service, onCar, onPick }: {
+  text: CalendarText; plate: string; car: { make: string; model: string; year: string }; service?: string;
   onCar: (car: Car) => void; onPick: (part: Part) => void;
 }) {
+  const withService = (params: Record<string, string>) => (service ? { ...params, service } : params);
   const t = text.parts;
   const [parts, setParts] = useState<Part[] | null>(null);
   const [query, setQuery] = useState('');
@@ -67,9 +68,9 @@ export function PartsPicker({ text, plate, car, onCar, onPick }: {
     <div className="grid gap-2">
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={busy || plate.replace(/[^A-Za-z0-9]/g, '').length < 4}
-          onClick={() => void load({ plate })}>{t.lookup}</Button>
+          onClick={() => void load(withService({ plate }))}>{t.lookup}</Button>
         <Button type="button" size="sm" variant="outline" disabled={busy || !car.make || !car.model}
-          onClick={() => void load({ make: car.make, model: car.model, ...(car.year ? { year: car.year } : {}) })}>{t.byCar}</Button>
+          onClick={() => void load(withService({ make: car.make, model: car.model, ...(car.year ? { year: car.year } : {}) }))}>{t.byCar}</Button>
         <Input className="h-8 min-w-40 flex-1" placeholder={t.search} value={query} onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (query.trim().length >= 2) void load({ q: query }); } }} />
       </div>
@@ -128,8 +129,8 @@ export function PartLines({ text, lines, onChange }: { text: CalendarText; lines
 }
 
 /** What one appointment holds, and adding more while it is still open. */
-export function AppointmentStock({ appointmentId, open, text, plate, car }: {
-  appointmentId: string; open: boolean; text: CalendarText; plate: string; car: { make: string; model: string; year: string };
+export function AppointmentStock({ appointmentId, open, text, plate, car, service }: {
+  appointmentId: string; open: boolean; text: CalendarText; plate: string; car: { make: string; model: string; year: string }; service?: string;
 }) {
   const t = text.parts;
   const [lines, setLines] = useState<StockLine[] | null>(null);
@@ -189,7 +190,7 @@ export function AppointmentStock({ appointmentId, open, text, plate, car }: {
       )}
       {open && (
         <>
-          <PartsPicker text={text} plate={plate} car={car} onCar={() => {}} onPick={(p) => setPicked((x) => [...x, pickLine(p)])} />
+          <PartsPicker text={text} plate={plate} car={car} service={service} onCar={() => {}} onPick={(p) => setPicked((x) => [...x, pickLine(p)])} />
           <PartLines text={text} lines={picked} onChange={setPicked} />
           {picked.length > 0 && (
             <Button type="button" size="sm" disabled={busy} className="justify-self-start"

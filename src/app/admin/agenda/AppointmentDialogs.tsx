@@ -175,7 +175,7 @@ export function NewAppointmentDialog({ initial, settings, defaultCalendar, text,
           <div className="grid gap-2 border-t pt-3" data-testid="new-appointment-parts">
             <span className="text-sm font-medium">{text.parts.title}</span>
             <p className="text-muted-foreground text-xs">{text.parts.hint}</p>
-            <PartsPicker text={text} plate={form.kenteken}
+            <PartsPicker text={text} plate={form.kenteken} service={service?.code}
               car={{ make: form.vehicle_make, model: form.vehicle_model, year: form.vehicle_year }}
               onCar={(car) => setForm((f) => ({
                 ...f, kenteken: car.plate ?? f.kenteken, vehicle_make: car.make.slice(0, 40), vehicle_model: car.model.slice(0, 60),
@@ -268,7 +268,7 @@ export function AppointmentDetailDialog({ appointment: a, settings, canEdit, tex
           </dl>
         )}
         {mode === 'view' && canEdit && (
-          <AppointmentStock key={a.status} appointmentId={a.id} open={editable} text={text} plate={a.kenteken ?? ''}
+          <AppointmentStock key={a.status} appointmentId={a.id} open={editable} text={text} plate={a.kenteken ?? ''} service={service?.code}
             car={{ make: a.vehicle_make ?? '', model: a.vehicle_model ?? '', year: a.vehicle_year ? String(a.vehicle_year) : '' }} />
         )}
 

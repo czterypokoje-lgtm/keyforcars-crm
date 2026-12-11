@@ -66,8 +66,26 @@ async function withStock(articles: ArticleRow[], verdicts?: Map<string, PartVerd
   }));
 }
 
+/*
+ * Ignition locks hardly carry a fitment list (1 of ~108 on 11 Dec), so for a
+ * contactslot job they are found by name plus the car's make (name or the
+ * make-named category), always as "check".
+ */
+const IGNITION_NAMES = ['contactslot', 'contact slot', 'slotset', 'ignition', 'cilinder', 'cylinder'];
+
+async function ignitionParts(make: string): Promise<string[]> {
+  const key = norm(make).slice(0, 4);
+  if (key.length < 2) return [];
+  const { data, error } = await db().from('kfc_articles').select('code')
+    .or(IGNITION_NAMES.map((n) => `name.ilike.*${n}*`).join(','))
+    .or(`category.ilike.${key}*,name.ilike.*${key}*`)
+    .limit(40);
+  if (error) throw new StockError(`Artikelen lezen mislukt: ${error.message}`, 500);
+  return (data as { code: string }[]).map((r) => r.code);
+}
+
 /** Kenteken (RDW) or make/model/year → the car and the articles listed for it, fitting and in stock first. */
-export async function partsForVehicle(input: { plate?: string | null; make?: string | null; model?: string | null; year?: number | null }):
+export async function partsForVehicle(input: { plate?: string | null; make?: string | null; model?: string | null; year?: number | null; service?: string | null }):
   Promise<{ status: 'ok' | 'plate_not_found' | 'plate_invalid' | 'plate_unavailable' | 'need_car'; car: Car | null; parts: Part[] }> {
   let car: Car;
   if (input.plate) {
@@ -85,12 +103,16 @@ export async function partsForVehicle(input: { plate?: string | null; make?: str
   const rows = await fetchAll<FitmentRow>((a, b) => db().from('kfc_article_fitments')
     .select('article_code, make, model, year_from, year_to').ilike('make', `${prefix}%`).order('article_code').range(a, b));
   const verdicts = matchFitments(car, modelAliases(modelNames(car.make, car.model)), rows);
-  const codes = [...verdicts.keys()].slice(0, 200);
+  const ignition = new Set(input.service === 'contactslot' ? await ignitionParts(car.make) : []);
+  for (const code of ignition) if (!verdicts.has(code)) verdicts.set(code, 'check');
+  const codes = [...ignition, ...[...verdicts.keys()].filter((c) => !ignition.has(c))].slice(0, 200);
   if (!codes.length) return { status: 'ok', car, parts: [] };
   const { data, error } = await db().from('kfc_articles').select(ARTICLE).in('code', codes);
   if (error) throw new StockError(`Artikelen lezen mislukt: ${error.message}`, 500);
   const parts = await withStock(data as ArticleRow[], verdicts);
-  parts.sort((a, b) => Number(b.verdict === 'fits') - Number(a.verdict === 'fits') || Number(b.available > 0) - Number(a.available > 0) || a.name.localeCompare(b.name));
+  // A contactslot job shows its locks first; then fitting, then in stock.
+  parts.sort((a, b) => Number(ignition.has(b.code)) - Number(ignition.has(a.code)) || Number(b.verdict === 'fits') - Number(a.verdict === 'fits')
+    || Number(b.available > 0) - Number(a.available > 0) || a.name.localeCompare(b.name));
   return { status: 'ok', car, parts: parts.slice(0, 40) };
 }
 
