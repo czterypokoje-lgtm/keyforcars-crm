@@ -1,5 +1,7 @@
 import Link from 'next/link';
+import { Wrench } from 'lucide-react';
 import { PreviewText } from '@/app/admin/PreviewLanguage';
+import { Button } from '@/components/ui/button';
 import { BRAND, WAREHOUSE } from '@/config/install';
 import { requireOfficeUser } from '@/lib/crmSession';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
@@ -250,9 +252,12 @@ export default async function RapportenPage({ searchParams }: { searchParams: Pr
   const pill = (active: boolean) => `rounded-lg border px-4 py-2 text-sm ${active ? 'border-blue-800 bg-blue-800 text-white' : 'hover:bg-accent'}`;
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight"><PreviewText>{"Rapporten"}</PreviewText></h1>
-        <p className="text-muted-foreground text-sm"><PreviewText>{"Alles op één plek: kies een onderwerp en een periode."}</PreviewText></p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight"><PreviewText>{"Rapporten"}</PreviewText></h1>
+          <p className="text-muted-foreground text-sm"><PreviewText>{"Alles op één plek: kies een onderwerp en een periode."}</PreviewText></p>
+        </div>
+        <Button asChild variant="outline" size="sm"><Link href="/admin/rapporten/bouwer"><Wrench aria-hidden="true" /><PreviewText>{"Rapportbouwer"}</PreviewText></Link></Button>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3">
         <nav className="flex flex-wrap gap-2" aria-label="Rapporten">

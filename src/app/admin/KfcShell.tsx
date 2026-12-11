@@ -16,6 +16,7 @@ import {
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@/components/ui/breadcrumb';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -160,7 +161,7 @@ const TITLES: Record<string, string> = {
   // Cariler (0130)
   leveranciers: 'Leveranciers', rekeningen: 'Debiteuren & crediteuren', relaties: 'Klantaccounts', ekstre: 'Ekstre',
   // Inventory lists and owner reports (migration 0131)
-  artikelen: 'Artikellijst', artikel: 'Artikel', analyse: 'Analyse en rapporten', etiketten: 'Etiketten', eigenaar: 'Eigenaarsoverzicht',
+  artikelen: 'Artikellijst', artikel: 'Artikel', analyse: 'Analyse en rapporten', etiketten: 'Etiketten', eigenaar: 'Eigenaarsoverzicht', bouwer: 'Rapportbouwer',
   adressen: 'Adressen toewijzen', adresstickers: 'Adresstickers',
   // Product master data and staff (0134)
   artikelbeheer: 'Artikelbeheer', kwaliteit: 'Datakwaliteit', categorieen: 'Categorieën', bulk: 'Bulk bewerken', import: 'Import en export', medewerkers: 'Medewerkers',
@@ -198,8 +199,10 @@ function CloseMobileSidebar({ location }: { location: string }) {
   return null;
 }
 
-export default function KfcShell({ children, role, email, initials, photoUrl, fontClass = '', shippingTest = false }: {
+export default function KfcShell({ children, role, email, initials, photoUrl, fontClass = '', shippingTest = false, badges }: {
   children: ReactNode; role: CrmRole | null; email: string | null; initials: string; photoUrl: string | null; fontClass?: string; shippingTest?: boolean;
+  /** Open deviations/receipts (Inkoop) and open pending counts (Voorraad); KeyForCars only (kfcTodo.ts). */
+  badges?: { inkoop: number; voorraad: number };
 }) {
   // Radix portals (mobile menu sheet, dialogs, dropdowns) render on <body>, outside the shell div:
   // the class on body makes the kfc.css resets and tokens reach them too.
@@ -253,8 +256,11 @@ export default function KfcShell({ children, role, email, initials, photoUrl, fo
     item.children ?? (item.href ? [{ href: item.href, label: item.label }] : []),
   )).filter(({ label }) => (label + ' ' + t(label)).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
 
-  const navLink = (href: string, label: string, Icon?: LucideIcon) => {
-    const inner = <>{Icon && <Icon />}<span>{t(label)}</span></>;
+  // Nothing to count for Autosleutel24; KeyForCars gets them from the layout (kfcTodo.ts).
+  const badgeFor = (label: string) => (label === 'Inkoop' ? badges?.inkoop : label === 'Voorraad' ? badges?.voorraad : 0) || 0;
+
+  const navLink = (href: string, label: string, Icon?: LucideIcon, badge = 0) => {
+    const inner = <>{Icon && <Icon />}<span>{t(label)}</span>{badge > 0 && <Badge variant="secondary" className="ml-auto tabular-nums">{badge}</Badge>}</>;
     return fullLoad(href) ? <a href={href}>{inner}</a> : <Link href={href}>{inner}</Link>;
   };
 
@@ -289,7 +295,7 @@ export default function KfcShell({ children, role, email, initials, photoUrl, fo
                     return (
                       <SidebarMenuItem key={item.label}>
                         <SidebarMenuButton asChild isActive={matches(pathname, view, item.href!)} tooltip={t(item.label)}>
-                          {navLink(item.href!, item.label, item.icon)}
+                          {navLink(item.href!, item.label, item.icon, badgeFor(item.label))}
                         </SidebarMenuButton>
                       </SidebarMenuItem>
                     );
@@ -302,6 +308,7 @@ export default function KfcShell({ children, role, email, initials, photoUrl, fo
                         <CollapsibleTrigger asChild>
                           <SidebarMenuButton tooltip={t(item.label)} isActive={childOn}>
                             <Icon /><span>{t(item.label)}</span>
+                            {badgeFor(item.label) > 0 && <Badge variant="secondary" className="tabular-nums">{badgeFor(item.label)}</Badge>}
                             <ChevronRight className="ml-auto transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
                           </SidebarMenuButton>
                         </CollapsibleTrigger>

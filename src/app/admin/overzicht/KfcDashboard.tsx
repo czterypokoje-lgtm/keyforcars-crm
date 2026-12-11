@@ -1,12 +1,15 @@
 import Link from 'next/link';
-import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, ArrowRight } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PreviewProductName, PreviewDate, PreviewText } from '../PreviewLanguage';
 import { RevenueBars, ShopDonut } from './KfcCharts';
 import { SHOPS, SOLD, sampleCatalogue, sampleOrders, type SampleOrder } from '@/lib/kfcSampleOrders';
 import { ordersForDashboard, sampleShopOrdersExist, shopOrdersExist } from '@/lib/kfcOrders';
+import { kfcTodo } from '@/lib/kfcTodo';
+import type { CrmUser } from '@/lib/crmSession';
 import { rankProducts } from './productRanking';
 
 /**
@@ -156,12 +159,40 @@ async function readKfcDashboard(period: KfcPeriod) {
   return { now, days, cur, prev, onHold, bars, byShop, best, unsold, catalogue, showSampleNotice };
 }
 
+/** "Vandaag te doen": role-aware, zero rows hidden, the whole box gone when there is nothing to do. */
+function TodoBox({ items }: { items: { label: string; count: number; href: string }[] }) {
+  const open = items.filter((item) => item.count > 0);
+  if (!open.length) return null;
+  return (
+    <Card className="min-w-0">
+      <CardHeader><CardTitle><PreviewText>Vandaag te doen</PreviewText></CardTitle></CardHeader>
+      <CardContent>
+        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {open.map((item) => (
+            <li key={item.label}>
+              <Link href={item.href} className="hover:bg-accent flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
+                <span><PreviewText>{item.label}</PreviewText></span>
+                <span className="flex items-center gap-1.5">
+                  <Badge variant="secondary" className="tabular-nums">{item.count}</Badge>
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 /**
  * The owner's dashboard on shadcn: period switch, six KPIs, revenue over time,
  * revenue per shop, best sellers, and what has not sold in 90 days.
  */
-export default async function KfcDashboard({ period }: { period: KfcPeriod; embedded?: boolean }) {
-  const { now, days, cur, prev, onHold, bars, byShop, best, unsold, catalogue, showSampleNotice } = await readKfcDashboard(period);
+export default async function KfcDashboard({ period, user }: { period: KfcPeriod; user: CrmUser; embedded?: boolean }) {
+  const [{ now, days, cur, prev, onHold, bars, byShop, best, unsold, catalogue, showSampleNotice }, todo] = await Promise.all([
+    readKfcDashboard(period), kfcTodo(user),
+  ]);
   const topUnits = best[0]?.value ?? 1;
 
   return (
@@ -179,6 +210,8 @@ export default async function KfcDashboard({ period }: { period: KfcPeriod; embe
           ))}
         </div>
       </div>
+
+      <TodoBox items={todo} />
 
       {showSampleNotice && <p className="text-muted-foreground rounded-lg border border-dashed px-3 py-2 text-xs">
         <PreviewText>Proefversie met voorbeeldbestellingen: echte producten en prijzen uit de webshops, verzonnen aantallen. In de echte versie komen hier de bestellingen van keyforcars.nl en klapsleutels.nl binnen.</PreviewText>

@@ -15,6 +15,7 @@ import PreviewLanguage, { PreviewText } from './PreviewLanguage';
 import KeyForCarsAppearance from './KeyForCarsAppearance';
 import KfcShell from './KfcShell';
 import { shippingTestEnabled } from '@/lib/kfcShippingTest';
+import { kfcNavBadges } from '@/lib/kfcTodo';
 
 const inter = localFont({ src: '../fonts/inter-latin-wght-normal.woff2', weight: '100 900', display: 'swap', variable: '--ff-crm-studio', preload: false });
 // KeyForCars shell: Geist, the Studio Admin template font.
@@ -118,9 +119,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
 
   // The shadcn shell (KfcShell) once signed in: always on KeyForCars, on Autosleutel24 behind CRM_UI=studio. The login page keeps the plain panel.
   if (STUDIO_UI && user) {
+    // Open deviations/receipts (Inkoop) and open pending counts (Voorraad): one cheap,
+    // request-cached read (kfcTodo), KeyForCars only -- it is KFC's own schema (0158/0159).
+    const badges = IS_KEYFORCARS ? await kfcNavBadges(user) : { inkoop: 0, voorraad: 0 };
     return (
       <PreviewLanguage floating={false} loadNames={IS_KEYFORCARS}>
-        <KfcShell shippingTest={shippingTestEnabled} role={user.role} email={user.email} initials={initials} photoUrl={photoUrl} fontClass={`${geist.variable} ${geistMono.variable}`}>
+        <KfcShell shippingTest={shippingTestEnabled} role={user.role} email={user.email} initials={initials} photoUrl={photoUrl} fontClass={`${geist.variable} ${geistMono.variable}`} badges={badges}>
           {readonlyStatus}
           {children}
         </KfcShell>

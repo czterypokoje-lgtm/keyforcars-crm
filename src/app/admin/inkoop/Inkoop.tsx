@@ -395,7 +395,7 @@ function Deviations({ rows, busy, run }: { rows: Deviation[]; busy: string; run:
     run(`afwijking/${row.id}`, { action: 'deviation', id: row.id, resolution, note: notes[row.id] ?? '' });
 
   return (
-    <Card className="border-destructive/40">
+    <Card id="afwijkingen" className="border-destructive/40">
       <CardHeader>
         <CardTitle><PreviewText>{"Afwijkingen bij ontvangst"}</PreviewText> <span className="text-muted-foreground font-normal">· {rows.length}</span></CardTitle>
         <CardDescription><PreviewText>{"Het magazijn telde wat er aankwam zonder het verwachte aantal te zien. Een teveel staat nog niet op voorraad; een tekort wacht op jouw besluit."}</PreviewText></CardDescription>

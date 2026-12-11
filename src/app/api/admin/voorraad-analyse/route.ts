@@ -3,7 +3,8 @@ import { requireWarehouseUserApi, seesPrices } from '@/lib/crmSession';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { ARTICLE_CODE } from '@/lib/stockCatalog';
 import { listArticles, loadReport, parseArticleQuery, parseReportParams, clean } from '@/lib/kfcInventoryReports';
-import { reportMeta, sheetValue, toCsv, amsterdamToday, type ReportColumn, type ReportRow } from '@/lib/kfcReportColumns';
+import { file } from '@/lib/kfcReportFile';
+import { reportMeta, type ReportColumn } from '@/lib/kfcReportColumns';
 
 export const dynamic = 'force-dynamic';
 /** xlsx is a Node library; it cannot run on the edge runtime. */
@@ -22,31 +23,12 @@ export const runtime = 'nodejs';
  *      Office only: set the status or category of selected articles.
  *
  * Prices are removed for warehouse and picker roles exactly as on screen.
+ *
+ * `file()` (CSV/XLSX, shared with api/admin/rapporten/query) lives in
+ * src/lib/kfcReportFile.ts.
  */
 
 const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-
-async function file(name: string, columns: ReportColumn[], rows: ReportRow[], format: string, english: boolean) {
-  const stamp = amsterdamToday();
-  if (format === 'xlsx') {
-    const { utils, write } = await import('xlsx');
-    const sheet = utils.aoa_to_sheet([
-      columns.map((c) => (english ? c.en : c.nl)),
-      ...rows.map((row) => columns.map((c) => sheetValue(row[c.key], c.type))),
-    ]);
-    sheet['!cols'] = columns.map((c) => ({ wch: c.type === 'text' ? 32 : c.type === 'list' ? 28 : 14 }));
-    const book = utils.book_new();
-    utils.book_append_sheet(book, sheet, name.slice(0, 31));
-    const body = write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-    return new Response(new Uint8Array(body), { headers: {
-      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="${name}-${stamp}.xlsx"`, 'Cache-Control': 'no-store',
-    } });
-  }
-  return new Response(toCsv(columns, rows, english), { headers: {
-    'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}-${stamp}.csv"`, 'Cache-Control': 'no-store',
-  } });
-}
 
 function pickColumns(columns: ReportColumn[], cols: string | null) {
   const wanted = (cols ?? '').split(',').filter(Boolean);

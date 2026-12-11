@@ -14,11 +14,12 @@ import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import type {
-  BillableOrderLine, ChargeTarget, FxSource, OrderExpense, PurchaseInvoice, PurchaseInvoiceDetail, PurchaseInvoiceStatus, ReceivedNotInvoiced,
+  BillableOrderLine, ChargeTarget, FxSource, InvoiceStepperCounts, OrderExpense, PurchaseInvoice, PurchaseInvoiceDetail, PurchaseInvoiceStatus, ReceivedNotInvoiced,
 } from '@/lib/kfcPurchaseInvoices';
 import type { PurchaseInvoiceReading, ScanRow } from '@/lib/purchaseInvoiceScan';
 import { allocateCharges, chargeWeights, type ChargeBasis } from '@/lib/landedCost';
 import { euroToCents } from '@/lib/money';
+import { purchaseInvoiceSteps } from '@/lib/purchaseInvoiceStepper';
 
 /*
  * Purchase invoices with lines (0149): overview, editor (invoice next to the order) and the booked invoice.
@@ -71,9 +72,10 @@ async function call(body: unknown): Promise<{ error?: string; id?: string }> {
 export default function PurchaseInvoices(props: {
   invoices: PurchaseInvoice[]; open: ReceivedNotInvoiced[]; suppliers: SupplierOption[]; current: Current | null;
   supplier: string | null; orderLines: BillableOrderLine[]; preselectOrder: string | null; targets: ChargeTarget[]; expenses: OrderExpense[];
+  stepper: InvoiceStepperCounts | null;
 }) {
   const { current, supplier, suppliers } = props;
-  if (current && current.invoice.status !== 'draft') return <Booked {...current} />;
+  if (current && current.invoice.status !== 'draft') return <Booked {...current} stepper={props.stepper} />;
   const chosen = suppliers.find((s) => s.id === supplier);
   if (chosen) {
     return <Editor key={current?.invoice.id ?? chosen.id} supplier={chosen} current={current} orderLines={props.orderLines} preselectOrder={props.preselectOrder}
@@ -528,7 +530,11 @@ function Editor({ supplier, current, orderLines, preselectOrder, targets, expens
                     <TableCell className="text-right tabular-nums">{row.ordered}</TableCell>
                     <TableCell className="text-right tabular-nums">
                       {row.received}
-                      {row.received <= 0 && <div className="text-destructive text-xs">{t('Nog niet ontvangen')}</div>}
+                      {row.received <= 0 && (
+                        <div className="text-destructive text-xs">
+                          <Link className="underline underline-offset-4" href={row.po_id ? `/admin/inkoop#purchase-${row.po_id}` : '/admin/inkoop'}>{t('Nog niet ontvangen')}</Link>
+                        </div>
+                      )}
                       {row.received > 0 && row.received < row.ordered && <div className="text-muted-foreground text-xs">{t('Ontvangen')} {row.received} {t('van')} {row.ordered}</div>}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{row.invoiced}</TableCell>
@@ -742,11 +748,25 @@ function QuickArticle({ draft, onClose, onCreated }: { draft: ScanRow | null; on
 // ---------------------------------------------------------------------------
 // A booked (or cancelled) invoice: the three-way match and what it did to the cost
 // ---------------------------------------------------------------------------
-function Booked({ invoice, lines, allocations, received }: Current) {
+function Booked({ invoice, lines, allocations, received, stepper }: Current & { stepper: InvoiceStepperCounts | null }) {
   const { t } = usePreviewLanguage();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  // Geboekt -> Ontvangen -> Afwijkingen -> Na-telling: one click to wherever each is handled.
+  const goods = lines.filter((line) => line.kind === 'goods');
+  const poIds = [...new Set(goods.map((line) => line.po_id).filter((id): id is string => !!id))];
+  const steps = invoice.status === 'confirmed' && stepper ? purchaseInvoiceSteps(
+    {
+      linesTotal: goods.length, linesReceived: goods.filter((line) => line.received != null && line.ordered != null && line.received >= line.ordered).length,
+      deviationsOpen: stepper.deviationsOpen, drawersOpen: stepper.drawersOpen,
+    },
+    {
+      receiving: poIds.length === 1 ? `/admin/inkoop#purchase-${poIds[0]}` : poIds.length > 1 ? '/admin/inkoop' : null,
+      deviations: '/admin/inkoop#afwijkingen', counts: '/admin/voorraad#te-tellen-na-ontvangst',
+    },
+  ) : null;
 
   async function cancel() {
     const note = window.prompt(t('Waarom wordt deze factuur geannuleerd? De kostprijscorrectie en de crediteurboeking worden teruggedraaid.'));
@@ -773,6 +793,18 @@ function Booked({ invoice, lines, allocations, received }: Current) {
             {invoice.status === 'confirmed' && !invoice.ledger_posted && ` · ${t('gekoppeld aan een eerder geboekte crediteurboeking')}`}
             {invoice.cancel_note && ` · ${t('Geannuleerd')}: ${invoice.cancel_note}`}
           </CardDescription>
+          {steps && (
+            <div className="flex flex-wrap items-center gap-1.5 text-sm">
+              {steps.map((step, index) => (
+                <span key={step.key} className="flex items-center gap-1.5">
+                  {index > 0 && <span className="text-muted-foreground" aria-hidden="true">→</span>}
+                  {step.href
+                    ? <Link href={step.href} className="underline underline-offset-4">{t(step.label)}</Link>
+                    : <span className={step.done ? 'text-muted-foreground' : ''}>{t(step.label)}</span>}
+                </span>
+              ))}
+            </div>
+          )}
         </CardHeader>
         <CardContent className="grid gap-3">
           <Table>

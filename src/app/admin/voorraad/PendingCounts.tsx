@@ -94,7 +94,7 @@ export default function PendingCounts({ reload, canSkip, onCount }: {
   if (!rows) return null;
 
   return (
-    <section className={styles.panel} aria-label={t('Te tellen na ontvangst')}>
+    <section id="te-tellen-na-ontvangst" className={styles.panel} aria-label={t('Te tellen na ontvangst')}>
       <h2><ClipboardCheck size={16} aria-hidden="true" /> {t('Te tellen na ontvangst')} ({rows.length})</h2>
       {broken
         ? <p className={styles.muted}>{t('Te tellen na ontvangst werkt nog niet. Voer supabase/migrations/0159_kfc_pending_counts.sql uit.')}</p>

@@ -10,6 +10,9 @@ import { openSession, sessionSummary } from '@/lib/kfcPos';
 import { readStaffReport, reportIntents, type ReportIntent } from '@/lib/kfcStaffReports';
 import { STAFF_SHOPS, type StaffFulfilment, type StaffQuery } from '@/lib/kfcStaffFilters';
 import { webshopHealth } from '@/app/admin/webshop-sync/status';
+import {
+  amsterdamToday, amsterdamToUtc, getWorkshopSettings, isDay, listAppointments, listExternalEvents, WorkshopUnavailable,
+} from '@/lib/workshopAgenda';
 import type { AssistantContext, AssistantTool } from './types';
 
 /*
@@ -306,6 +309,82 @@ const webshop_health: AssistantTool = {
   },
 };
 
+/** Monday of this Amsterdam week, and the Sunday after it (both YYYY-MM-DD). */
+function thisWeek(): { from: string; to: string } {
+  const today = amsterdamToday();
+  const DAY = 86_400_000;
+  const noon = Date.parse(`${today}T12:00:00Z`);
+  const monday = new Date(noon - ((new Date(noon).getUTCDay() + 6) % 7) * DAY).toISOString().slice(0, 10);
+  const sunday = new Date(Date.parse(`${monday}T12:00:00Z`) + 6 * DAY).toISOString().slice(0, 10);
+  return { from: monday, to: sunday };
+}
+
+const workshop_calendar: AssistantTool = {
+  name: 'workshop_calendar',
+  description: 'De werkplaatsagenda: geplande afspraken en geïmporteerde kalenderafspraken, met klant, voertuig, dienst en status. Gebruik dit voor vragen over de agenda, afspraken, planning of klussen op een datum of periode ("vorige maand", "deze week", "morgen").',
+  roles: ['office', 'warehouse'],
+  input_schema: {
+    type: 'object',
+    properties: {
+      from: { type: 'string', description: 'Eerste dag, YYYY-MM-DD (Amsterdamse kalenderdag). Standaard: deze week.' },
+      to: { type: 'string', description: 'Laatste dag, YYYY-MM-DD, meegerekend. Standaard: deze week.' },
+      query: { type: 'string', description: 'Zoek op klant, kenteken, merk/model of dienst' },
+    },
+  },
+  async run(input, ctx) {
+    const week = thisWeek();
+    const fromDay = isDay(field(input, 'from')) ? (field(input, 'from') as string) : week.from;
+    let toDay = isDay(field(input, 'to')) ? (field(input, 'to') as string) : week.to;
+    if (toDay < fromDay) toDay = fromDay;
+    // Same guard as /api/admin/workshop/appointments: at most about two months in one call.
+    if (Date.parse(toDay) - Date.parse(fromDay) > 62 * 86_400_000) toDay = new Date(Date.parse(fromDay) + 62 * 86_400_000).toISOString().slice(0, 10);
+    const q = str(field(input, 'query'), 80).toLocaleLowerCase('nl');
+
+    let appointments: Awaited<ReturnType<typeof listAppointments>>;
+    let external: Awaited<ReturnType<typeof listExternalEvents>>;
+    let calendarName = new Map<string, string>();
+    let serviceName = new Map<string, string>();
+    try {
+      const fromIso = amsterdamToUtc(fromDay, '00:00').toISOString();
+      const toIso = amsterdamToUtc(new Date(Date.parse(toDay) + 86_400_000).toISOString().slice(0, 10), '00:00').toISOString();
+      const [rows, events, settings] = await Promise.all([listAppointments(fromIso, toIso), listExternalEvents(fromIso, toIso), getWorkshopSettings()]);
+      appointments = rows;
+      external = events;
+      calendarName = new Map(settings.calendars.map((c) => [c.id, c.name]));
+      serviceName = new Map(settings.services.map((s) => [s.id, ctx.english ? s.name_en : s.name_nl]));
+    } catch (error) {
+      if (error instanceof WorkshopUnavailable) return { text: 'De werkplaatsagenda is nu niet te lezen.', href: '/admin/agenda' };
+      throw error;
+    }
+
+    const matches = (...fields: (string | null | undefined)[]) =>
+      !q || fields.some((f) => (f ?? '').toLocaleLowerCase('nl').includes(q));
+    const filtered = appointments.filter((a) => matches(a.customer_name, a.kenteken, a.vehicle_make, a.vehicle_model, serviceName.get(a.service_id)));
+    const filteredExternal = external.filter((e) => matches(e.title, e.location, e.description));
+
+    const office = ctx.role === 'office';
+    const appointmentLine = (a: typeof filtered[number]) => {
+      const vehicle = [a.vehicle_make, a.vehicle_model].filter(Boolean).join(' ') || (a.kenteken ?? '');
+      return `- ${a.starts_at.slice(0, 16).replace('T', ' ')} · ${a.customer_name}${vehicle ? ` · ${vehicle}` : ''}${a.kenteken ? ` (${a.kenteken})` : ''}`
+        + ` · ${serviceName.get(a.service_id) ?? 'dienst onbekend'} · ${calendarName.get(a.calendar_id) ?? ''} · ${a.status}`
+        + (office && a.notes ? ` · ${a.notes.slice(0, 80)}` : '');
+    };
+
+    if (filtered.length === 0 && filteredExternal.length === 0) {
+      return { text: `Geen afspraken van ${fromDay} tot en met ${toDay}${q ? ` voor “${q}”` : ''}.`, href: '/admin/agenda' };
+    }
+    return {
+      text: lines([
+        `${filtered.length} afspraak/afspraken en ${filteredExternal.length} geïmporteerde agendapunt(en) van ${fromDay} tot en met ${toDay}${q ? ` voor “${q}”` : ''}:`,
+        ...filtered.slice(0, 15).map(appointmentLine),
+        ...filteredExternal.slice(0, 10).map((e) => `- ${e.starts_at.slice(0, 16).replace('T', ' ')} · ${e.title} (geïmporteerd)`),
+        (filtered.length > 15 || filteredExternal.length > 10) && 'Er zijn meer afspraken dan hierboven staan; vraag naar een kortere periode voor het volledige beeld.',
+      ]),
+      href: '/admin/agenda',
+    };
+  },
+};
+
 const staff_report: AssistantTool = {
   name: 'staff_report',
   description: 'Een telling of overzicht over een periode: bestellingen, voorraad, financiën, klanten of gesprekken. Gebruik dit voor "hoeveel", "deze maand", "vorige week" en vergelijkingen, niet voor één bestelling of één artikel.',
@@ -369,3 +448,6 @@ export const readTools: AssistantTool[] = [
   find_order, find_article, staff_report, current_screen,
   customer_account, open_invoices, purchase_status, till_today, pending_counts, webshop_health,
 ];
+
+/** Not in readTools' own stable order: registered at the end of allTools() (agent.ts), newest tool last, so the cached prefix above it never moves. */
+export { workshop_calendar };

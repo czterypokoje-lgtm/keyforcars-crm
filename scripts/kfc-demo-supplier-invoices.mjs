@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Six sample supplier documents for the Inkoopfacturen-reader demo (S2).
 //
-//   node scripts/kfc-demo-supplier-invoices.mjs <outdir>
+//   node scripts/kfc-demo-supplier-invoices.mjs <outdir> [real-articles.json]
 //
 // No network, no Anthropic call: these are just realistic PDFs for a human
 // (or the live reader, during the actual demo) to read. Layout follows the
@@ -19,7 +19,7 @@
 //
 // Everything here is deterministic: all dates are DEMO_DATE +/- a fixed
 // number of days, never `new Date()`.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 
 const DEMO_DATE = '2026-11-20';
@@ -333,6 +333,24 @@ async function main() {
   mkdirSync(outdir, { recursive: true });
 
   const docs = [wholesalerNl(), wholesalerDe(), ebayGb(), aliexpressCn(), dhlImport(), pakbonFoto()];
+  // Optional 2nd arg: JSON [{name, sku, ean: [..]}] of real catalogue articles, so the
+  // reader matches against a live database. Same invented ref → same real article
+  // (the pakbon repeats the Van Dijk lines); the "Nieuw artikel" line stays invented.
+  if (process.argv[3]) {
+    const pool = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+    const byRef = new Map();
+    for (const { spec } of docs) {
+      for (const line of spec.lines) {
+        if (line.kind !== 'goods' || line.new_article) continue;
+        if (!byRef.has(line.supplier_ref)) byRef.set(line.supplier_ref, pool.shift());
+        const real = byRef.get(line.supplier_ref);
+        if (!real) throw new Error('Not enough articles in the JSON file');
+        line.description = real.name;
+        line.supplier_ref = real.sku;
+        if (line.ean) line.ean = real.ean[0];
+      }
+    }
+  }
   const manifest = [];
   for (const { file, spec, manifest: entry } of docs) {
     const pdf = await PDFDocument.create();

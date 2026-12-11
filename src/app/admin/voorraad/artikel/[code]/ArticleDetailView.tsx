@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BarChart } from '@/app/admin/_ui/charts';
 import { ARTICLE_STATUSES, CHANNELS, STOCK_STATES, count, euro, formatCell, labelOf, reasonLabel } from '@/lib/kfcReportColumns';
 import type { ArticleDetail } from '@/lib/kfcInventoryReports';
+import type { TraceRow } from '@/lib/kfcTrace';
 import { overviewLocation } from '@/lib/kfcBinAddress';
 import { usePreviewLanguage } from '../../../PreviewLanguage';
 
@@ -21,6 +22,15 @@ const STATE_TONE: Record<string, string> = {
 const PO_STATUS: Record<string, [string, string]> = {
   draft: ['Concept', 'Draft'], ordered: ['Besteld', 'Ordered'], received: ['Ontvangen', 'Received'], cancelled: ['Geannuleerd', 'Cancelled'],
 };
+const IN_TYPE = [
+  { id: 'inkoop', nl: 'Inkoop', en: 'Purchase' }, { id: 'telling', nl: 'Telling', en: 'Count' },
+  { id: 'retour', nl: 'Retour', en: 'Return' }, { id: 'assemblage', nl: 'Assemblage', en: 'Assembly' },
+];
+const OUT_TYPE = [
+  { id: 'webshop', nl: 'Webshop', en: 'Web shop' }, { id: 'kassa', nl: 'Kassa', en: 'Till' },
+  { id: 'factuur', nl: 'Factuur', en: 'Invoice' }, { id: 'overig', nl: 'Overig', en: 'Other' },
+  { id: 'werkplaats', nl: 'Werkplaats', en: 'Workshop' },
+];
 
 function Kpi({ label, value, foot, tone }: { label: string; value: ReactNode; foot?: ReactNode; tone?: 'warn' | 'stop' | 'ok' }) {
   const border = tone === 'stop' ? 'border-t-red-500' : tone === 'warn' ? 'border-t-amber-500' : tone === 'ok' ? 'border-t-emerald-500' : 'border-t-slate-300';
@@ -41,7 +51,7 @@ function Kpi({ label, value, foot, tone }: { label: string; value: ReactNode; fo
  * purchase and sales history with margin, and the label. Money is absent from
  * the data for roles without seesPrices, so it is simply not shown.
  */
-export default function ArticleDetailView({ detail, office }: { detail: ArticleDetail; office: boolean }) {
+export default function ArticleDetailView({ detail, office, trace }: { detail: ArticleDetail; office: boolean; trace: TraceRow[] | null }) {
   const { english } = usePreviewLanguage();
   const L = (nl: string, en: string) => (english ? en : nl);
   const a = detail.article;
@@ -130,6 +140,7 @@ export default function ArticleDetailView({ detail, office }: { detail: ArticleD
           <TabsTrigger value="bewegingen">{L('Bewegingen', 'Movements')} ({detail.ledger.count})</TabsTrigger>
           <TabsTrigger value="inkoop">{L('Inkoop', 'Purchases')} ({detail.purchases.length})</TabsTrigger>
           <TabsTrigger value="verkoop">{L('Verkoop', 'Sales')} ({detail.salesTotals.lines})</TabsTrigger>
+          {office && trace && <TabsTrigger value="herkomst">{L('Herkomst', 'Origin')} ({trace.length})</TabsTrigger>}
           <TabsTrigger value="reserveringen">{L('Reserveringen', 'Reservations')} ({detail.reservations.length})</TabsTrigger>
         </TabsList>
 
@@ -250,6 +261,46 @@ export default function ArticleDetailView({ detail, office }: { detail: ArticleD
             </CardContent>
           </Card>
         </TabsContent>
+
+        {office && trace && (
+          <TabsContent value="herkomst">
+            <Card>
+              <CardHeader><CardDescription>{L('Van welke leverancier en inkoop dit artikel kwam, en aan wie en vanuit welk vak het is verkocht — oudste inkoop eerst de deur uit (FIFO).', 'Which supplier and purchase this article came from, and who it was sold to and from which bin — oldest purchase out the door first (FIFO).')}</CardDescription></CardHeader>
+              <CardContent className="overflow-x-auto">
+                <Table className="min-w-[960px]">
+                  <TableHeader><TableRow>
+                    <TableHead>{L('Verkocht op', 'Sold on')}</TableHead><TableHead>{L('Klant', 'Customer')}</TableHead><TableHead>{L('Document', 'Document')}</TableHead>
+                    <TableHead>{L('Vak', 'Bin')}</TableHead><TableHead className="text-right">{L('Aantal', 'Qty')}</TableHead>
+                    <TableHead>{L('Ingekocht op', 'Bought on')}</TableHead><TableHead>{L('Leverancier', 'Supplier')}</TableHead><TableHead>{L('Inkoopfactuur', 'Purchase invoice')}</TableHead>
+                    {office && <TableHead className="text-right">{L('Inkoopprijs', 'Unit cost')}</TableHead>}
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    {trace.length === 0 && <TableRow><TableCell colSpan={9} className="text-muted-foreground py-6 text-center">{L('Nog niet verkocht.', 'Not sold yet.')}</TableCell></TableRow>}
+                    {trace.map((r, i) => (
+                      <TableRow key={`${r.out_move_id ?? 'x'}-${r.in_move_id ?? 'x'}-${i}`}>
+                        <TableCell>{date(r.out_date)}</TableCell>
+                        <TableCell>{r.out_customer ?? '—'}</TableCell>
+                        <TableCell>{r.out_type ? <Badge variant="outline" className="mr-1.5">{labelOf(OUT_TYPE, r.out_type, english)}</Badge> : null}{r.out_document ?? '—'}</TableCell>
+                        <TableCell>{r.out_bin ?? '—'}</TableCell>
+                        <TableCell className="text-right tabular-nums">{count(r.quantity, english)}</TableCell>
+                        {r.note ? (
+                          <TableCell colSpan={3} className="text-muted-foreground italic">{L('Herkomst onbekend (voorraad van vóór dit systeem of een gat in de gegevens)', 'Origin unknown (stock from before this system, or a gap in the data)')}</TableCell>
+                        ) : (
+                          <>
+                            <TableCell>{date(r.in_date)}</TableCell>
+                            <TableCell>{r.in_type ? <Badge variant="outline" className="mr-1.5">{labelOf(IN_TYPE, r.in_type, english)}</Badge> : null}{r.in_supplier ?? '—'}</TableCell>
+                            <TableCell>{r.in_purchase_invoice ?? '—'}</TableCell>
+                          </>
+                        )}
+                        {office && <TableCell className="text-right tabular-nums">{r.note ? '—' : euro(r.in_unit_cost_cents, english)}</TableCell>}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
 
         <TabsContent value="reserveringen">
           <Card><CardContent className="overflow-x-auto">

@@ -23,7 +23,7 @@ export default async function OverzichtPage({
 
   const { periode, webshop } = await searchParams;
   // KeyForCars: the web-shop owner's dashboard; the locksmith office view does not apply.
-  if (IS_KEYFORCARS) return <KfcDashboard period={parseKfcPeriod(webshop)} />;
+  if (IS_KEYFORCARS) return <KfcDashboard period={parseKfcPeriod(webshop)} user={user} />;
   if (user.role && OFFICE_ROLES.includes(user.role)) {
     // Same numbers, same links — shadcn cards instead of the hand-rolled CSS.
     if (STUDIO_UI) return <StudioOfficeOverview period={parsePeriod(periode)} />;

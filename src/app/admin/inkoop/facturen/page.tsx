@@ -4,8 +4,8 @@ import { BRAND, WAREHOUSE } from '@/config/install';
 import { CRM_PREVIEW } from '@/lib/supabase/env';
 import { requireOfficeUser } from '@/lib/crmSession';
 import {
-  billableOrderLines, chargeTargets, getPurchaseInvoice, listPurchaseInvoices, orderExpenses, receivedNotInvoiced,
-  type BillableOrderLine, type ChargeTarget, type OrderExpense, type PurchaseInvoice, type PurchaseInvoiceDetail, type ReceivedNotInvoiced,
+  billableOrderLines, chargeTargets, getPurchaseInvoice, invoiceStepperCounts, listPurchaseInvoices, orderExpenses, receivedNotInvoiced,
+  type BillableOrderLine, type ChargeTarget, type InvoiceStepperCounts, type OrderExpense, type PurchaseInvoice, type PurchaseInvoiceDetail, type ReceivedNotInvoiced,
 } from '@/lib/kfcPurchaseInvoices';
 import { supplierOptions } from '@/lib/kfcSuppliers';
 import PurchaseInvoices from './PurchaseInvoices';
@@ -40,11 +40,16 @@ export default async function PurchaseInvoicesPage({ searchParams }: { searchPar
   let orderLines: BillableOrderLine[] = [];
   let targets: ChargeTarget[] = [];
   let expenses: OrderExpense[] = [];
+  let stepper: InvoiceStepperCounts | null = null;
   try {
     if (id) {
       current = await getPurchaseInvoice(id);
       if (!current) notFound();
       if (current.invoice.status === 'draft') supplier = current.invoice.supplier_id;
+      if (current.invoice.status === 'confirmed') {
+        const goods = current.lines.filter((line) => line.kind === 'goods');
+        stepper = await invoiceStepperCounts(goods.map((line) => line.po_id ?? ''), goods.map((line) => line.po_line_id ?? ''));
+      }
     }
     // The editor (a new invoice or a draft) needs the supplier's order lines; the list needs the overview.
     const editing = supplier !== null && (!current || current.invoice.status === 'draft');
@@ -73,7 +78,7 @@ export default async function PurchaseInvoicesPage({ searchParams }: { searchPar
       </div>
       {error
         ? <p className="text-destructive text-sm">{error}</p>
-        : <PurchaseInvoices invoices={invoices} open={open} suppliers={suppliers} current={current} supplier={supplier} orderLines={orderLines} preselectOrder={po} targets={targets} expenses={expenses} />}
+        : <PurchaseInvoices invoices={invoices} open={open} suppliers={suppliers} current={current} supplier={supplier} orderLines={orderLines} preselectOrder={po} targets={targets} expenses={expenses} stepper={stepper} />}
     </>
   );
 }

@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { BRAND, WAREHOUSE } from '@/config/install';
 import { requireWarehouseUser, seesPrices } from '@/lib/crmSession';
 import { articleDetail } from '@/lib/kfcInventoryReports';
+import { traceArticle } from '@/lib/kfcTrace';
 import { ARTICLE_CODE } from '@/lib/stockCatalog';
 import ArticleDetailView from './ArticleDetailView';
 
@@ -25,5 +26,7 @@ export default async function ArticlePage({ params }: { params: Promise<{ code: 
   const office = seesPrices(user);
   const detail = await articleDetail(code, office);
   if (!detail) notFound();
-  return <ArticleDetailView detail={detail} office={office} />;
+  // Herkomst (traceability) carries supplier cost and customer data: office only, and not even fetched otherwise.
+  const trace = office ? await traceArticle(code) : null;
+  return <ArticleDetailView detail={detail} office={office} trace={trace} />;
 }

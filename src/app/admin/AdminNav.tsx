@@ -74,6 +74,7 @@ export const reportLinks = [
   { label: 'Voorraadbewegingen', href: '/admin/rapport/voorraadbewegingen', warehouse: true },
   { label: 'Webshopmarge', href: '/admin/winst/webshop', warehouse: true },
   { label: 'Alle rapporten', href: '/admin/rapporten' },
+  { label: 'Rapportbouwer', href: '/admin/rapporten/bouwer' },
 ].filter(link => (!link.warehouse || WAREHOUSE) && installServes(link.href));
 
 export const OFFICE_NAV: NavItem[] = [

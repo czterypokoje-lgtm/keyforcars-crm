@@ -18,6 +18,9 @@ const TOOLS = [
   tool('pending_counts', ['office', 'warehouse']),
   tool('send_invoice_email', ['office']),
 ];
+// workshop_calendar and report_query (tools.read.ts / tools.report.ts) are appended at the end of
+// allTools() (agent.ts), after this same prefix, so the cache never has to rewrite it.
+const TOOLS_WITH_NEWEST = [...TOOLS, tool('workshop_calendar', ['office', 'warehouse']), tool('report_query', ['office'])];
 
 test('the tool list a warehouse user is sent holds no office tool', () => {
   const warehouse = toolsForRole(TOOLS, 'warehouse').map((t) => t.name);
@@ -31,6 +34,17 @@ test('the tool list a warehouse user is sent holds no office tool', () => {
 
 test('the order of the tools is kept, because it is the cached prefix', () => {
   assert.deepEqual(toolsForRole(TOOLS, 'office').map((t) => t.name), TOOLS.map((t) => t.name));
+});
+
+test('report_query is office only; workshop_calendar reaches both roles, and neither disturbs the cached prefix', () => {
+  const warehouse = toolsForRole(TOOLS_WITH_NEWEST, 'warehouse').map((t) => t.name);
+  const office = toolsForRole(TOOLS_WITH_NEWEST, 'office').map((t) => t.name);
+  assert.ok(warehouse.includes('workshop_calendar'), 'warehouse sees the agenda');
+  assert.ok(!warehouse.includes('report_query'), 'report_query reaches cost, margin and open balances: office only');
+  assert.ok(office.includes('workshop_calendar') && office.includes('report_query'));
+  // The five original tools stay in their original order and position, newest tools only ever added after them.
+  assert.deepEqual(office.slice(0, TOOLS.length), TOOLS.map((t) => t.name));
+  assert.deepEqual(office.slice(TOOLS.length), ['workshop_calendar', 'report_query']);
 });
 
 test('a warehouse user never receives a euro amount, in any notation', () => {

@@ -1,9 +1,10 @@
 import 'server-only';
 import Anthropic from '@anthropic-ai/sdk';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
-import { readTools } from './tools.read';
+import { readTools, workshop_calendar } from './tools.read';
 import { writeTools } from './tools.write';
 import { knowledgeTools } from './tools.knowledge';
+import { reportTools } from './tools.report';
 import { systemPrompt } from './prompt';
 import { writeAssistantLog } from './log';
 import { stripMoney, toolsForRole, type AssistantContext, type AssistantTool, type Proposal, type ToolOutcome } from './types';
@@ -46,7 +47,9 @@ export interface AssistantHistoryTurn {
 
 export const assistantConfigured = (): boolean => Boolean(process.env.ANTHROPIC_API_KEY);
 
-export const allTools = (): AssistantTool[] => [...readTools, ...knowledgeTools, ...writeTools];
+// workshop_calendar and report_query are newest: appended at the end so the
+// cached prefix above them (readTools, knowledgeTools, writeTools) never moves.
+export const allTools = (): AssistantTool[] => [...readTools, ...knowledgeTools, ...writeTools, workshop_calendar, ...reportTools];
 
 /**
  * Answer one question, or return null so the caller falls back to the

@@ -313,6 +313,38 @@ export async function receivedNotInvoiced(): Promise<ReceivedNotInvoiced[]> {
   }
 }
 
+export interface InvoiceStepperCounts { deviationsOpen: number; drawersOpen: number }
+
+/**
+ * Data for the booked-invoice stepper (owner UX: invoice -> receiving ->
+ * deviations -> post-receipt counts, one click each way). Open receipt
+ * deviations (0158) on this invoice's purchase orders, and open post-receipt
+ * counts (0159) on the drawers its receipts touched. Defensive like
+ * kfcPendingCounts.ts: a table not migrated yet on this database reads as
+ * zero rather than failing the invoice page.
+ */
+export async function invoiceStepperCounts(poIds: string[], poLineIds: string[]): Promise<InvoiceStepperCounts> {
+  const orders = [...new Set(poIds.filter(Boolean))];
+  const lines = [...new Set(poLineIds.filter(Boolean))];
+  if (!orders.length) return { deviationsOpen: 0, drawersOpen: 0 };
+  try {
+    const deviations = await db().from('kfc_receipt_deviations').select('id', { count: 'exact', head: true }).eq('status', 'open').in('order_id', orders);
+    const deviationsOpen = deviations.error ? 0 : deviations.count ?? 0;
+    let drawersOpen = 0;
+    if (lines.length) {
+      const moves = await db().from('kfc_stock_moves').select('location_id').eq('reason', 'received').in('purchase_order_line_id', lines);
+      const locationIds = [...new Set((moves.data ?? []).map((row) => row.location_id as string | null).filter((id): id is string => !!id))];
+      if (locationIds.length) {
+        const pending = await db().from('kfc_pending_counts').select('id', { count: 'exact', head: true }).is('done_at', null).in('location_id', locationIds);
+        drawersOpen = pending.error ? 0 : pending.count ?? 0;
+      }
+    }
+    return { deviationsOpen, drawersOpen };
+  } catch {
+    return { deviationsOpen: 0, drawersOpen: 0 };
+  }
+}
+
 /** Create or replace a draft; returns its id. The lines are replaced as a whole. */
 export async function savePurchaseInvoice(input: PurchaseInvoiceDraft, user: CrmUser): Promise<string> {
   if (!uuid.test(input.supplier)) throw new StockError('Kies een leverancier.');
