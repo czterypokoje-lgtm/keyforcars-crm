@@ -28,6 +28,9 @@ const SOURCES = [
   // without these a ?bron= link to KeyForCars's own intake was dropped.
   'form:keyforcars.nl',
   'form:klapsleutels.nl',
+  // The kenteken funnel on the same two shops (src/lib/kfcWidget).
+  'widget:keyforcars.nl',
+  'widget:klapsleutels.nl',
   'hero_wizard',
   'kenteken_form',
   'hero_form',

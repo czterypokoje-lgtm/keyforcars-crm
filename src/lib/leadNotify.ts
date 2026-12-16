@@ -1,5 +1,6 @@
 import 'server-only';
 import { SITE_CONFIG } from '@/config/site.config';
+import { IS_KEYFORCARS } from '@/config/install';
 import { sendMail } from './email';
 import { sendTelegram, sendTelegramLead } from './telegram';
 import { block, esc, euro } from './telegramText';
@@ -46,6 +47,24 @@ export interface LeadAlert {
   status?: string | null;
 }
 
+/*
+ * SITE_CONFIG is Autosleutel24's public site. A KeyForCars lead is never mailed
+ * there and never links to that CRM: without LEAD_ALERT_EMAIL the shop's own
+ * MAIL_FROM mailbox gets the alert, and without either there is no mail.
+ */
+function alertAddress(): string | null {
+  const configured = process.env.LEAD_ALERT_EMAIL?.trim();
+  if (configured) return configured;
+  if (!IS_KEYFORCARS) return SITE_CONFIG.email;
+  return /[^\s<>]+@[^\s<>]+/.exec(process.env.MAIL_FROM ?? '')?.[0] ?? null;
+}
+
+function crmBase(): string {
+  if (!IS_KEYFORCARS) return SITE_CONFIG.domain;
+  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  return process.env.NEXT_PUBLIC_SITE_URL || (host ? `https://${host}` : '');
+}
+
 /** "Volkswagen Golf 2016", or null when the form did not ask. */
 function carLine(lead: LeadAlert): string | null {
   const line = [lead.brand, lead.model, lead.year].filter(Boolean).join(' ');
@@ -87,7 +106,7 @@ function compose(lead: LeadAlert): { subject: string; text: string } {
       ? 'LET OP: zelfde nummer belde/mailde al binnen 72 uur — mogelijk dubbel.'
       : null,
     '',
-    `Open in het CRM: ${SITE_CONFIG.domain}/admin/leads`,
+    `Open in het CRM: ${crmBase()}/admin/leads`,
   ].filter((l) => l !== null);
 
   const subject = `Nieuwe lead: ${car ?? lead.service ?? 'aanvraag'}${lead.postcode ? ` — ${lead.postcode}` : ''}`;
@@ -138,19 +157,22 @@ export async function notifyLeadDetails(lead: LeadAlert): Promise<void> {
 export async function notifyNewLead(lead: LeadAlert): Promise<{ mail: boolean; telegram: boolean }> {
   const { subject, text } = compose(lead);
 
-  const officeMail = process.env.LEAD_ALERT_EMAIL ?? SITE_CONFIG.email;
+  const officeMail = alertAddress();
 
   /* Both at once: neither is on the other's critical path, and a lead alert
      is not worth two sequential network round trips. */
   const [mail, telegram] = await Promise.all([
-    sendMail({
-      to: officeMail,
-      subject,
-      text,
-      /* Reply goes to the customer when they left an address, so answering
-         the alert answers the customer. */
-      replyTo: lead.email ?? undefined,
-    }).catch(() => false),
+    officeMail
+      ? sendMail({
+          to: officeMail,
+          subject,
+          text,
+          /* Reply goes to the customer when they left an address, so answering
+             the alert answers the customer. Without one it stays with the office
+             (sendMail's own default is Autosleutel24's address). */
+          replyTo: lead.email ?? officeMail,
+        }).catch(() => false)
+      : false,
 
     (async () => {
       if (!process.env.TELEGRAM_BOT_TOKEN) return false;

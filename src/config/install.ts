@@ -119,6 +119,7 @@ const KEYFORCARS_OUTSIDE = [
   '/api/agent/workshop', // ElevenLabs Workshop Service tools (KFC_WORKSHOP_AGENT_TOKEN); other /api/agent routes stay closed
   '/api/webhooks/resend', // Resend inbound e-mail for Gesprekken (signature-checked); Meta WhatsApp stays closed
   '/api/chat', // webshop chat on keyforcars.nl and klapsleutels.nl (CORS to those shops; 404 until CHAT_AGENT_ENABLED=1)
+  '/api/widget', // kenteken funnel on the same two shops (CORS to those shops, per-IP limit; leads land in Leads)
   '/_next', // dev reload
   '/__nextjs_original-stack-frame', // dev error overlay
 ];

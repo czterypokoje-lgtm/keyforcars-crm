@@ -22,11 +22,13 @@ export async function lookupPlateRdw(plate: string): Promise<PlateResult> {
       next: { revalidate: 86400 },
     });
     if (!res.ok) return { ok: false, reason: 'unavailable' };
-    const rows = (await res.json()) as { merk?: string; handelsbenaming?: string; datum_eerste_toelating?: string }[];
+    const rows = (await res.json()) as { merk?: string; handelsbenaming?: string; datum_eerste_toelating?: string; voertuigsoort?: string; europese_voertuigcategorie?: string }[];
     const v = Array.isArray(rows) ? rows[0] : undefined;
     if (!v?.merk) return { ok: false, reason: 'not_found' };
     const year = Number(String(v.datum_eerste_toelating ?? '').slice(0, 4)) || 0;
-    return { ok: true, make: v.merk.trim(), model: (v.handelsbenaming ?? '').trim(), year };
+    // Trucks are "Bedrijfsauto" too; N1 is a van.
+    const other = v.voertuigsoort !== 'Personenauto' && !(v.voertuigsoort === 'Bedrijfsauto' && v.europese_voertuigcategorie === 'N1');
+    return { ok: true, make: v.merk.trim(), model: (v.handelsbenaming ?? '').trim(), year, ...(other && { other }) };
   } catch {
     return { ok: false, reason: 'unavailable' };
   }

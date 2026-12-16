@@ -25,6 +25,26 @@ guard'lar, konuşma kaydı aynı).
   Özet satırı "Webchat KeyForCars · <auto> · …", sayfa alanı "klapsleutels.nl/…" gibi. Geri arama formundaki numara
   aynı konuşmanın `phone` alanına yazılır. Kart ve IBAN numaraları kaydedilmeden silinir.
 
+## Kenteken aanvraag (talep akışı → CRM lead)
+
+Kenteken → araç (RDW) → hizmet → anahtar türü → fiyat → ad, telefon, adres → onay. Sonuç **Leads** ekranında bir lead:
+kenteken, araç, hizmet, gösterilen fiyat, iletişim, kaynak (`widget:klapsleutels.nl` / `widget:keyforcars.nl`). Aynı
+bilgiler lead notunda ve Gesprekken'de form konuşması olarak da durur.
+
+- **Kod:** `public/embed/kfc-funnel.js` (ekranlar; `kfc-chat.js` yükler, ayrı snippet gerekmez), `src/lib/kfcWidget/`,
+  `POST /api/widget/vehicle | quote | lead`. Yapay zekâ kullanmaz; `CHAT_AGENT_ENABLED` kapalıyken de çalışır.
+- **Nerede açılır:** chat panelindeki kenteken kutusu ve konu butonları; klapsleutels.nl'nin kendi kenteken bloğunun
+  sonucu altındaki "Vraag uw prijs aan"; keyforcars.nl ana sayfasında `data-home` ile konan blok; chat cevabındaki
+  ürünlerin ve geri arama kutusunun altı. `kfc-funnel.js` yüklenemezse chat eskisi gibi çalışır.
+- **Fiyat:** yalnızca Werkplaatsprijzen listesindeki `bevestigd` satırlar, KDV dahil. Uyan satır yoksa "De prijs hoort u
+  telefonisch". Marka tanınmazsa, o markada model bazlı fiyat varken model tanınmazsa ya da araç otomobil/van değilse de fiyat gösterilmez. Fiyat hiçbir zaman tahmin edilmez; sunucu kaydederken listeye tekrar bakar.
+- **Koruma:** sadece iki mağazanın origin'i, ziyaretçi başına saatlik sınır (araç 30, fiyat 60, lead 8), gizli tuzak alan,
+  telefon başına 72 saatte en çok 20 talep. Çift tıklama tek lead'dir. Aynı telefondan aynı gün ikinci talep `duplicate`
+  olarak kaydedilir; `phone_e164` boş kalır, çünkü `leads_dedupe_idx` günde bir numaraya izin verir (numara `phone`'da).
+- **Uyarı:** e-posta için `RESEND_API_KEY` + `MAIL_FROM` + `LEAD_ALERT_EMAIL`, Telegram için `TELEGRAM_BOT_TOKEN` +
+  `TELEGRAM_OFFICE_CHAT_ID` gerekir. Yoksa lead kaydedilir ama kimseye haber gitmez.
+- **Tarayıcıda saklanan:** sadece araç ve seçimler (`sessionStorage`), ad/telefon/adres asla.
+
 ## Kurulum
 
 ### 1. Vercel (`keyforcars-crm`)
@@ -48,6 +68,15 @@ WPCode → Footer (ya da WPBakery → Raw HTML):
 <script src="https://<CRM>/embed/kfc-chat.js" defer></script>
 ```
 
+keyforcars.nl'de ana sayfaya kenteken bloğu da gelsin diye:
+
+```html
+<script src="https://<CRM>/embed/kfc-chat.js" data-home=".main-content .hero" defer></script>
+```
+
+`data-home` = bloğun hemen arkasına konacağı elemanın CSS seçicisi; sadece ana sayfada (`/`) çalışır. klapsleutels.nl'de
+kendi bloğu olduğu için gerekmez.
+
 `<CRM>` = KeyForCars CRM adresi. Vurgu rengi: `data-accent="#F48C19"` (varsayılan zaten bu turuncu). Önbellek eklentisi script'leri birleştiriyorsa bu adresi
 hariç tutun (widget API adresini script'in kendi adresinden okur).
 
@@ -56,8 +85,11 @@ Chat butonu WP WhatsApp Chat butonunun (.qlwapp__button) üstüne kendiliğinden
 ### 3. Test
 
 1. Plaka yaz → ürün kartları (foto, fiyat ya da "na inloggen", passing etiketi) → kart ürün sayfasını açar.
-2. "Ik ben al mijn sleutels kwijt" → telefon/e-posta kutusu ve geri arama formu → numara gönder → "Bedankt!".
+2. Chat'e "Ik ben al mijn sleutels kwijt" yaz → telefon/e-posta kutusu ve "Gegevens achterlaten" → talep akışı açılır.
 3. CRM → Gesprekken → Website chatbot: konuşma, özet ve telefon görünür.
+4. Plaka → hizmet → "TEST" adıyla gönder → CRM → Leads: lead, doğru kaynakla görünür. Test lead'ini sonra kaldır.
+
+Yerelde: `node --test tests/unit/kfc-widget-lead.test.mjs`.
 
 ## Bilinen sınırlar
 

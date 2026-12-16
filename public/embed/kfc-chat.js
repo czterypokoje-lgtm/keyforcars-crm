@@ -4,8 +4,15 @@
  *
  *   <script src="https://keyforcars-crm.vercel.app/embed/kfc-chat.js" defer></script>
  *
- * Optional on the script tag: data-accent="#F48C19" (default: the shop's orange).
- * The API is the script's own origin (/api/chat, /api/chat/contact).
+ * Optional on the script tag:
+ *   data-accent="#F48C19"  the shop's orange (default)
+ *   data-home="SELECTOR"   put a kenteken block after that element, on the home page only
+ * The API is the script's own origin (/api/chat, /api/chat/contact, /api/widget/*).
+ *
+ * A kenteken starts the request funnel (kfc-funnel.js, loaded from the same
+ * origin): car, service, price, contact details, and a lead in the CRM. When
+ * that file does not load, the kenteken goes to the chat as before. The shop's
+ * own kenteken block (.kc-kenteken on klapsleutels.nl) gets a button to the funnel.
  *
  * Looks like the shop it sits on: the page's own font (Exo), the black header
  * and orange accent of both shops. The launcher stacks above the WhatsApp
@@ -27,6 +34,8 @@
   var MAX_TURNS = 12;
   var PHONE = '072-5723101';
   var PHONE_TEL = '+31725723101';
+  var HOURS = 'ma 10:00\u201318:00, di t/m vr 09:00\u201318:00 en za 09:00\u201317:00';
+  var SITE = /(^|\.)keyforcars\.nl$/.test(location.hostname) ? 'keyforcars.nl' : 'klapsleutels.nl';
 
   var state = load() || fresh();
   var busy = false;
@@ -167,6 +176,8 @@
     '.compose button:disabled{background:var(--soft);color:#b4b7bd;cursor:default}',
     '.note{margin:7px 2px 0;font-size:11.5px;color:var(--muted);line-height:1.35}',
 
+    '.panel.asking .log,.panel.asking .foot{display:none}',
+
     /* phones: full-screen sheet, icon-only launcher */
     '@media (max-width:640px){',
     '.launch{right:14px;width:54px;height:54px;padding:0;justify-content:center}',
@@ -187,6 +198,7 @@
     '<header class="head"><div class="avatar">' + I.key + '</div><div class="who"><b>Key For Cars</b><span>Assistent \u00B7 reageert direct</span></div>' +
     '<button class="icon reset" type="button" aria-label="Nieuw gesprek" title="Nieuw gesprek">' + I.reset + '</button>' +
     '<button class="icon x" type="button" aria-label="Sluiten" title="Sluiten">' + I.close + '</button></header>' +
+    '<div class="funnel" hidden></div>' +
     '<div class="log" aria-live="polite"></div>' +
     '<form class="foot"><div class="compose"><input maxlength="500" placeholder="Stel uw vraag\u2026" aria-label="Uw vraag" autocomplete="off" enterkeyhint="send"><button type="submit" aria-label="Versturen">' + I.send + '</button></div>' +
     '<p class="note">AI-assistent: controleer belangrijke informatie. Dit gesprek wordt bewaard om u te helpen; deel geen betaalgegevens.</p></form>' +
@@ -201,13 +213,17 @@
   var mobile = window.matchMedia('(max-width: 640px)');
   var savedOverflow = null;
 
-  function open() {
+  function open(quiet) {
+    if (panel.classList.contains('open')) return;
     panel.classList.add('open');
     panel.setAttribute('aria-hidden', 'false');
     launch.hidden = true;
     if (mobile.matches) { savedOverflow = document.documentElement.style.overflow; document.documentElement.style.overflow = 'hidden'; }
     render();
-    setTimeout(function () { (state.messages.length ? input : root.querySelector('.plate input') || input).focus({ preventScroll: true }); }, 60);
+    if (quiet === true) return; // the funnel takes the focus itself
+    if (funnel && !funnel.active() && funnel.resume()) showFunnel();
+    if (asking()) return;
+    setTimeout(function () { if (!asking()) (state.messages.length ? input : root.querySelector('.plate input') || input).focus({ preventScroll: true }); }, 60);
   }
   function close() {
     panel.classList.remove('open');
@@ -216,10 +232,12 @@
     if (savedOverflow !== null) { document.documentElement.style.overflow = savedOverflow; savedOverflow = null; }
     launch.focus({ preventScroll: true });
   }
-  launch.addEventListener('click', open);
+  launch.addEventListener('click', function () { open(); });
   root.querySelector('.x').addEventListener('click', close);
   root.querySelector('.reset').addEventListener('click', function () {
     if (busy) return;
+    if (funnel) funnel.reset();
+    hideFunnel();
     state = fresh(); failed = false; expanded = {}; save(); render();
   });
   root.addEventListener('keydown', function (e) { if (e.key === 'Escape' && panel.classList.contains('open')) close(); });
@@ -260,6 +278,56 @@
   var t = setInterval(function () { placeLauncher(); if (++tries > 20) clearInterval(t); }, 500);
   window.addEventListener('scroll', function () { if (tries > 20) placeLauncher(); }, { passive: true });
 
+  /* -- the request funnel (kfc-funnel.js) ------------------------------- */
+
+  var funnel = null;
+  var funnelLoad = new Promise(function (resolve) {
+    var tag = document.createElement('script');
+    tag.src = API + '/embed/kfc-funnel.js';
+    tag.async = true;
+    tag.onload = function () {
+      try {
+        funnel = window.KfcFunnel.create({
+          el: root.querySelector('.funnel'), root: root, api: API, site: SITE, phone: PHONE, phoneTel: PHONE_TEL, hours: HOURS,
+          icon: function (name) { return svg(I[name]); },
+          onLeave: function () { funnel.reset(); hideFunnel(); render(); },
+          onProducts: function (car, isPlate) {
+            funnel.reset();
+            hideFunnel();
+            if (full()) state = fresh();
+            send(isPlate ? 'Mijn kenteken is ' + car + '. Welke sleutel past?' : 'Mijn auto is een ' + car + '. Welke sleutel past?');
+          },
+          onSent: function (phone) {
+            if (!state.messages.length) return;
+            Object.keys(state.extras).forEach(function (k) { if (state.extras[k].lead) state.extras[k].sent = true; });
+            save();
+            // The lead is in the CRM already; this puts the number on the conversation next to it.
+            fetch(API + '/api/chat/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId: state.id, phone: phone }) }).catch(function () { /* the lead has it */ });
+          },
+        });
+      } catch (e) { funnel = null; }
+      resolve();
+      if (!funnel || busy || !panel.classList.contains('open')) return;
+      if (!asking() && funnel.resume()) showFunnel();
+      else if (state.messages.length) render(true); // the buttons that lead to the funnel
+    };
+    tag.onerror = function () { resolve(); };
+    document.head.appendChild(tag);
+  });
+  function asking() { return panel.classList.contains('asking'); }
+  function showFunnel() { panel.classList.add('asking'); }
+  function hideFunnel() { panel.classList.remove('asking'); }
+  function full() { return state.messages.filter(function (m) { return m.role === 'user'; }).length >= MAX_TURNS; }
+
+  /** Open the panel on the funnel. Without the funnel the question goes to the chat, as it always did. */
+  function ask(given, question) {
+    open(true);
+    Promise.race([funnelLoad, new Promise(function (r) { setTimeout(r, 4000); })]).then(function () {
+      if (funnel) { showFunnel(); funnel.start(given); } else if (question) send(question);
+    });
+  }
+  function askPlate(plate) { ask({ plate: plate }, 'Mijn kenteken is ' + plate + '. Welke sleutel past?'); }
+
   /* \u2500\u2500 rendering \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
 
   function el(tag, cls, text) {
@@ -283,7 +351,7 @@
   function hero() {
     var wrap = el('div', 'hero');
     wrap.appendChild(el('h2', null, 'Welke sleutel past op uw auto?'));
-    wrap.appendChild(el('p', null, 'Vul uw kenteken in. Wij zoeken uw auto op bij de RDW en laten zien welke sleutels en onderdelen passen.'));
+    wrap.appendChild(el('p', null, 'Vul uw kenteken in en kies wat u nodig heeft. Daarna ziet u de prijs, of wij bellen u erover.'));
     var f = el('form', 'plate');
     var eu = el('span', 'eu');
     eu.appendChild(el('i'));
@@ -301,16 +369,16 @@
     f.addEventListener('submit', function (e) {
       e.preventDefault();
       var v = plate.value.replace(/[^A-Za-z0-9-]/g, '').toUpperCase();
-      if (v.replace(/-/g, '').length >= 4) send('Mijn kenteken is ' + v + '. Welke sleutel past?');
+      if (v.replace(/-/g, '').length >= 4) askPlate(v);
       else plate.focus();
     });
     wrap.appendChild(f);
     wrap.appendChild(el('div', 'or', 'Of kies een onderwerp'));
     var chips = el('div', 'chips');
-    [['Sleutel kwijt', 'Ik ben mijn autosleutel kwijt.'], ['Behuizing kapot', 'De behuizing van mijn sleutel is kapot.'], ['Extra sleutel laten maken', 'Ik wil een extra sleutel laten maken.'], ['Zakelijk bestellen', 'Ik heb een autobedrijf en wil zakelijk bestellen.']].forEach(function (c) {
+    [['Sleutel kwijt', 'Ik ben mijn autosleutel kwijt.', 'sleutels-kwijt'], ['Behuizing kapot', 'De behuizing van mijn sleutel is kapot.', 'behuizing'], ['Extra sleutel laten maken', 'Ik wil een extra sleutel laten maken.', 'extra-sleutel'], ['Zakelijk bestellen', 'Ik heb een autobedrijf en wil zakelijk bestellen.']].forEach(function (c) {
       var b = el('button', 'chip', c[0]);
       b.type = 'button';
-      b.addEventListener('click', function () { send(c[1]); });
+      b.addEventListener('click', function () { if (c[2]) ask({ service: c[2] }, c[1]); else send(c[1]); });
       chips.appendChild(b);
     });
     wrap.appendChild(chips);
@@ -383,6 +451,25 @@
     return box;
   }
 
+  /** Under the products: the same car, made or programmed by the workshop. */
+  function helpBox(index) {
+    var box = el('div', 'box');
+    box.appendChild(el('p', null, 'Liever door ons laten maken, of twijfelt u of het past?'));
+    var b = el('button', 'btn', 'Vraag uw prijs aan');
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      // The last kenteken typed before these products, if there was one.
+      var plate = '';
+      for (var i = index; i >= 0 && !plate; i--) {
+        var m = state.messages[i].role === 'user' && /kenteken is ([A-Z0-9-]{4,10})/i.exec(state.messages[i].content);
+        if (m) plate = m[1];
+      }
+      ask({ plate: plate });
+    });
+    box.appendChild(b);
+    return box;
+  }
+
   function leadBox(index) {
     var box = el('form', 'box');
     if (state.extras[index] && state.extras[index].sent) {
@@ -390,6 +477,17 @@
       d.appendChild(svg(I.check));
       d.appendChild(document.createTextNode('Bedankt, een collega belt u terug.'));
       box.appendChild(d);
+      return box;
+    }
+    if (funnel) {
+      var d2 = state.extras[index].lead;
+      box.appendChild(el('p', null, 'Laat uw gegevens achter, dan belt een collega u terug.'));
+      var start = el('button', 'btn', 'Gegevens achterlaten');
+      start.type = 'button';
+      start.addEventListener('click', function () {
+        ask({ plate: d2.plate, car: d2.brand ? { make: d2.brand, model: d2.model || null, year: Number(d2.year) || null } : null, message: d2.problem });
+      });
+      box.appendChild(start);
       return box;
     }
     box.appendChild(el('p', null, 'Laat uw nummer achter, dan belt een collega u terug.'));
@@ -426,16 +524,15 @@
     state.messages.forEach(function (m, i) {
       log.appendChild(rich(el('div', 'msg ' + (m.role === 'user' ? 'me' : 'bot')), m.content));
       var x = state.extras[i];
-      if (x && x.products && x.products.length) log.appendChild(cards(x.products, i));
+      if (x && x.products && x.products.length) { log.appendChild(cards(x.products, i)); if (funnel && !x.lead) log.appendChild(helpBox(i)); }
       if (x && x.handover) log.appendChild(contactBox(x.handover));
       if (x && x.lead) log.appendChild(leadBox(i));
     });
     if (failed) log.appendChild(el('div', 'msg bot', 'Dat lukte nu niet. Probeer het opnieuw, of bel ons op ' + PHONE + '.'));
     if (busy) { var ty = el('div', 'typing'); ty.setAttribute('aria-label', 'Assistent typt'); ty.appendChild(el('i')); ty.appendChild(el('i')); ty.appendChild(el('i')); log.appendChild(ty); }
-    var full = state.messages.filter(function (m) { return m.role === 'user'; }).length >= MAX_TURNS;
-    input.disabled = busy || full;
-    input.placeholder = full ? 'Bel ons voor verdere hulp: ' + PHONE : 'Stel uw vraag\u2026';
-    sendBtn.disabled = busy || full || !input.value.trim();
+    input.disabled = busy || full();
+    input.placeholder = full() ? 'Bel ons voor verdere hulp: ' + PHONE : 'Stel uw vraag\u2026';
+    sendBtn.disabled = busy || full() || !input.value.trim();
     if (keepScroll) log.scrollTop = top;
     else if (!busy && state.messages.length && state.messages[state.messages.length - 1].role === 'assistant') {
       // A new answer: show it from its first line (the question just above it), not scrolled past to the last card.
@@ -481,9 +578,82 @@
         busy = false;
         save();
         render();
-        if (!mobile.matches) input.focus({ preventScroll: true });
+        if (!mobile.matches && !asking()) input.focus({ preventScroll: true });
       });
   }
+
+  /* -- on the page itself ----------------------------------------------- */
+
+  var BLOCK_CSS = ':host{all:initial;display:block}*{box-sizing:border-box}' +
+    '.b{font-family:var(--kfc-font);color:#fff;background:#232b45;border-radius:8px;text-align:left}' +
+    '.b h2{margin:0 0 6px;font-size:24px;line-height:1.25;font-weight:700}.b p{margin:0;font-size:16px;line-height:1.45;color:#e5e8f0}' +
+    'button,input{font:inherit}button{min-height:50px;padding:0 22px;border:0;border-radius:6px;background:var(--kfc-accent);color:#111;font-size:17px;font-weight:700;cursor:pointer}' +
+    'button:hover{filter:brightness(.96)}:focus-visible{outline:3px solid #fff;outline-offset:2px}' +
+    '.home{max-width:1140px;margin:24px auto;padding:28px 32px}.home form{display:flex;gap:14px;margin-top:18px}' +
+    '.pl{flex:1;display:flex;height:60px;border-radius:6px;overflow:hidden;background:#f5c800}.pl:focus-within{outline:3px solid #fff;outline-offset:2px}' +
+    '.pl span{flex:0 0 46px;display:grid;place-items:center;background:#2a43a0;font:700 15px/1 Arial,sans-serif}' +
+    '.pl input{flex:1;min-width:0;border:0;outline:0;background:transparent;text-align:center;font:700 28px/1 Arial,sans-serif;letter-spacing:3px;text-transform:uppercase;color:#222}.pl input::placeholder{color:#7a6410;opacity:1}' +
+    '.home button{flex:1;height:60px}.home .e{margin-top:10px;font-size:15px;color:#ffd9d4}.home .e:empty{display:none}' +
+    '.cta{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:14px;padding:16px 20px;border:1px solid rgba(255,255,255,.28)}.cta b{display:block;font-size:18px;line-height:1.3}.cta button{flex:none}' +
+    '@media (max-width:767px){.home{margin:16px 12px;padding:22px 18px}.home form,.cta{flex-direction:column;align-items:stretch}.pl,.home button{flex:none}}';
+
+  function block(markup) {
+    var h = document.createElement('div');
+    h.setAttribute('data-kfc-block', '');
+    h.style.setProperty('--kfc-font', host.style.getPropertyValue('--kfc-font'));
+    h.style.setProperty('--kfc-accent', ACCENT);
+    h.attachShadow({ mode: 'open' }).innerHTML = '<style>' + BLOCK_CSS + '</style>' + markup;
+    return h;
+  }
+
+  /** The kenteken block of a shop that has none of its own, after the element named in data-home. */
+  function homeBlock() {
+    var sel = script.getAttribute('data-home');
+    var after = null;
+    if (!sel || location.pathname !== '/') return;
+    try { after = document.querySelector(sel); } catch (e) { return; }
+    if (!after) return;
+    var h = block('<section class="b home" aria-label="Aanvraag met kenteken"><h2>Autosleutel nodig? Begin met uw kenteken</h2>' +
+      '<p>Extra sleutel, alle sleutels kwijt of een reparatie: kies wat u nodig heeft en wij bellen u.</p>' +
+      '<form novalidate><label class="pl"><span>NL</span><input placeholder="12-ABC-3" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Kenteken"></label>' +
+      '<button type="submit">Verder</button></form><div class="e" role="alert"></div></section>');
+    var r = h.shadowRoot, plate = r.querySelector('input'), err = r.querySelector('.e');
+    r.querySelector('form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var v = plate.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      var ok = v.length >= 4 && v.length <= 8;
+      err.textContent = ok ? '' : 'Vul een geldig kenteken in, bijvoorbeeld 12-ABC-3.';
+      if (ok) askPlate(v); else plate.focus();
+    });
+    after.parentNode.insertBefore(h, after.nextSibling);
+  }
+
+  /** The shop's own kenteken block shows products; this adds the way to a request under its answer. */
+  function joinShopBlock(kc) {
+    var out = kc.querySelector('.kc-result'), plate = kc.querySelector('.kc-input');
+    if (!out || !plate || !window.MutationObserver) return;
+    var h = block('<div class="b cta"><div><b></b><p></p></div><button type="button">Vraag uw prijs aan</button></div>');
+    h.style.display = 'none';
+    var asked = '';
+    h.shadowRoot.querySelector('button').addEventListener('click', function () { askPlate(asked); });
+    out.parentNode.insertBefore(h, out.nextSibling);
+    new MutationObserver(function () {
+      var v = plate.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      var car = out.querySelector('.kc-car');
+      var show = v.length >= 4 && v.length <= 8 && (car || out.classList.contains('kc-error'));
+      h.style.display = show ? 'block' : 'none';
+      if (!show) return;
+      asked = v;
+      h.shadowRoot.querySelector('b').textContent = car ? 'Liever door ons laten maken?' : 'Wij helpen u ook zonder dit resultaat';
+      h.shadowRoot.querySelector('p').textContent = 'Kies wat u nodig heeft en laat uw gegevens achter. Wij bellen u.';
+    }).observe(out, { childList: true, attributes: true, attributeFilter: ['class'] });
+  }
+
+  function joinPage() {
+    homeBlock();
+    Array.prototype.forEach.call(document.querySelectorAll('.kc-kenteken'), joinShopBlock);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', joinPage); else joinPage();
 
   // Stay open across page views on a desktop; on a phone the full-screen sheet would hide the page the customer just opened.
   if (!mobile.matches && sessionStorage.getItem(STORE + ':open') === '1') open();

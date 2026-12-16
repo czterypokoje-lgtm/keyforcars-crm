@@ -92,6 +92,8 @@ const TABLE = [
   // Outside the CRM
   ['/api/webhooks/whatsapp', false],
   ['/api/leads', false],
+  ['/api/chat', true],
+  ['/api/widget/lead', true], // kenteken funnel on the shops
   ['/api/agent/book', false],
   ['/api/elevenlabs/webhook', false],
   ['/api/agenda/token123', false],
