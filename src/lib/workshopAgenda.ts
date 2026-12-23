@@ -1,6 +1,7 @@
 import 'server-only';
 import { createSupabaseAdminClient } from '@/lib/supabase/admin';
 import { amsterdamParts, amsterdamToUtc, amsterdamToday } from '@/lib/amsterdamTime';
+import type { ExternalEventRow } from '@/lib/googleCalendarImport';
 
 /*
  * The KeyForCars workshop calendar: one service for the CRM page and the
@@ -161,6 +162,44 @@ export async function listExternalEvents(fromIso: string, toIso: string): Promis
     fail(error, 'external events');
   }
   return data as WorkshopExternalEvent[];
+}
+
+/*
+ * Bringing the Google Calendar entries up to date from a fresh export
+ * (POST /api/admin/workshop/external-events). One import is: note the time it
+ * started, write every row of the export with a later imported_at, then remove
+ * the Google rows that still carry an older one — those are no longer in
+ * Google. The count in between is what makes the removal safe: if not every
+ * row of the export arrived, nothing is removed.
+ */
+const EXTERNAL = 'kfc_workshop_external_event';
+
+/** Writes rows of one export; a row that exists (source + external_uid) is updated. `importedAt` must be later than the import's start. */
+export async function saveExternalEvents(rows: ExternalEventRow[], importedAt: string): Promise<void> {
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await db().from(EXTERNAL)
+      .upsert(rows.slice(i, i + 500).map((row) => ({ ...row, source: 'google', imported_at: importedAt })), { onConflict: 'source,external_uid' });
+    if (error) fail(error, 'save external events');
+  }
+}
+
+/** How many Google entries were written since `sinceIso` (fresh) and before it (stale). */
+export async function countExternalEvents(sinceIso: string): Promise<{ fresh: number; stale: number }> {
+  const count = async (fresh: boolean) => {
+    const query = db().from(EXTERNAL).select('id', { count: 'exact', head: true }).eq('source', 'google');
+    const { count: n, error } = await (fresh ? query.gte('imported_at', sinceIso) : query.lt('imported_at', sinceIso));
+    if (error) fail(error, 'count external events');
+    return n ?? 0;
+  };
+  const [fresh, stale] = await Promise.all([count(true), count(false)]);
+  return { fresh, stale };
+}
+
+/** Removes the Google entries last written before `beforeIso`. Returns how many. */
+export async function removeExternalEventsBefore(beforeIso: string): Promise<number> {
+  const { count, error } = await db().from(EXTERNAL).delete({ count: 'exact' }).eq('source', 'google').lt('imported_at', beforeIso);
+  if (error) fail(error, 'remove external events');
+  return count ?? 0;
 }
 
 /** Phone numbers written into a free-text calendar title, for roles that may not see contact details. */

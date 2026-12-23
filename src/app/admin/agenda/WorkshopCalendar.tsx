@@ -11,7 +11,7 @@ import timeGridPlugin from '@fullcalendar/react/timegrid';
 import nlLocale from '@fullcalendar/react/locales/nl';
 import enGbLocale from '@fullcalendar/react/locales/en-gb';
 import { differenceInCalendarDays } from 'date-fns';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, Settings, XIcon } from 'lucide-react';
+import { Calendar as CalendarIcon, CalendarSync, ChevronLeft, ChevronRight, Plus, Settings, XIcon } from 'lucide-react';
 import { EventCalendarViews } from '@/components/calendar/event-calendar-views';
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
@@ -22,6 +22,7 @@ import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes, isoWeekda
 import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
 import { apiError, calendarText } from './calendarText';
 import { AppointmentDetailDialog, ExternalEventDialog, NewAppointmentDialog } from './AppointmentDialogs';
+import { GoogleCalendarImport } from './GoogleCalendarImport';
 import { WorkshopSettingsSheet } from './WorkshopSettingsSheet';
 
 /*
@@ -75,6 +76,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedExternalId, setSelectedExternalId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [notice, setNotice] = useState('');
 
   const loadKey = range ? `${range.start}|${range.end}|${reload}` : '';
@@ -247,6 +249,9 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
                 <Button asChild variant="outline" data-testid="price-list-link">
                   <Link href="/admin/agenda/prijzen">{text.priceList}</Link>
                 </Button>
+                <Button size="icon" variant="outline" onClick={() => setImportOpen(true)} aria-label={text.google.title} title={text.google.title} data-testid="google-import-open">
+                  <CalendarSync />
+                </Button>
                 <Button size="icon" variant="outline" onClick={() => setSettingsOpen(true)} aria-label={text.settings}>
                   <Settings />
                 </Button>
@@ -349,6 +354,10 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
       )}
       {selectedExternal && (
         <ExternalEventDialog event={selectedExternal} text={text} english={english} onClose={() => setSelectedExternalId(null)} />
+      )}
+      {canEdit && (
+        <GoogleCalendarImport open={importOpen} onOpenChange={setImportOpen} text={text} english={english}
+          onDone={() => setReload((n) => n + 1)} />
       )}
       {canEdit && settings && (
         <WorkshopSettingsSheet key={settingsOpen ? 'open' : 'closed'} open={settingsOpen} onOpenChange={setSettingsOpen}
