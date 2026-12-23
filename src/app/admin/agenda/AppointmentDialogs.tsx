@@ -10,8 +10,9 @@ import { parseAgendaEntry } from '@/lib/agendaEntryParse';
 import { amsterdamParts, amsterdamToday, minutesToTime, timeToMinutes } from '@/lib/amsterdamTime';
 import { toE164NL } from '@/lib/phone';
 import type { WorkshopAppointment, WorkshopExternalEvent, WorkshopSettings } from '@/lib/workshopAgenda';
+import { workshopJob } from '@/lib/workshopHistory';
 import { apiError, locale, type CalendarText } from './calendarText';
-import { AppointmentStock, linesBody, PartLines, PartsPicker, pickLine, type PickedLine } from './AppointmentParts';
+import { AppointmentStock, linesBody, PartLines, PartsPicker, pickLine, SuggestedParts, type PickedLine } from './AppointmentParts';
 
 export const selectClass = 'border-input bg-background h-8 rounded-lg border px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50';
 
@@ -328,8 +329,8 @@ export function AppointmentDetailDialog({ appointment: a, settings, canEdit, tex
 }
 
 /** An entry imported from another calendar: shown as it was written, nothing to change. */
-export function ExternalEventDialog({ event, text, english, onClose }: {
-  event: WorkshopExternalEvent; text: CalendarText; english: boolean; onClose: () => void;
+export function ExternalEventDialog({ event, text, english, canSuggest, onClose }: {
+  event: WorkshopExternalEvent; text: CalendarText; english: boolean; canSuggest: boolean; onClose: () => void;
 }) {
   const start = amsterdamParts(event.starts_at);
   // An all-day entry ends at midnight after its last day.
@@ -342,6 +343,10 @@ export function ExternalEventDialog({ event, text, english, onClose }: {
   const parts = parseAgendaEntry(event.title);
   const split = Boolean(parts.car || parts.phones.length || parts.plates.length || parts.price || parts.notes.length || parts.code);
   const heading = parts.car ? [parts.car, parts.year].filter(Boolean).join(' ') : (parts.work ?? event.title);
+  // Past work on a car: the parts the agenda form would suggest for it (office only, as on that form).
+  const job = canSuggest ? workshopJob(event.title) : null;
+  const jobCar = job?.make && job.model ? { make: job.make, model: job.model, year: job.year } : null;
+  const suggest = job && job.kind !== 'reparatie' && job.kind !== 'overig' && job.kind !== 'slot' && (parts.plates.length > 0 || jobCar);
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-h-[92svh] overflow-y-auto sm:max-w-lg" data-testid="external-event-detail">
@@ -366,6 +371,7 @@ export function ExternalEventDialog({ event, text, english, onClose }: {
           <Row label={text.source}>{text.imported}</Row>
           {split && <Row label={text.originalText}><span className="text-muted-foreground">{event.title}</span></Row>}
         </dl>
+        {suggest && <SuggestedParts text={text} plate={parts.plates[0] ?? null} car={jobCar} service={job.kind === 'contactslot' ? 'contactslot' : undefined} />}
         <p className="text-muted-foreground text-xs">{text.importedHint}</p>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{text.close}</Button>

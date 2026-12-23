@@ -353,7 +353,7 @@ export default function WorkshopCalendar({ initialSettings, canEdit, today: serv
           onChanged={(message, day) => { flash(message); if (day) controller.gotoDate?.(day); setReload((n) => n + 1); }} />
       )}
       {selectedExternal && (
-        <ExternalEventDialog event={selectedExternal} text={text} english={english} onClose={() => setSelectedExternalId(null)} />
+        <ExternalEventDialog event={selectedExternal} text={text} english={english} canSuggest={canEdit} onClose={() => setSelectedExternalId(null)} />
       )}
       {canEdit && (
         <GoogleCalendarImport open={importOpen} onOpenChange={setImportOpen} text={text} english={english}

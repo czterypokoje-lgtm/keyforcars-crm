@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { JOB_KIND_LABELS, JOB_KINDS, type HistoryMake, type HistoryModel, type JobKind, type WorkshopHistory } from '@/lib/workshopHistory';
 import { usePreviewLanguage } from '../../PreviewLanguage';
+import UsagePanel from './UsagePanel';
 
 /* Short names for the "of which" line under a make or model. */
 const SHORT: Record<JobKind, [string, string]> = {
@@ -115,6 +116,8 @@ export default function HistoryView({ history }: { history: WorkshopHistory | nu
           </Table>
         </div>
       </section>
+
+      <UsagePanel />
 
       <section className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
