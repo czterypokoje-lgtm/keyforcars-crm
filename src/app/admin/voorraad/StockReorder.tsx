@@ -5,7 +5,8 @@ import { ClipboardCopy, PackageSearch, ShoppingCart } from 'lucide-react';
 import { REORDER_DEFAULTS, reorderAdvice, type ReorderStatus, type StockArticle, type StockState } from '@/lib/keyforcarsStock';
 import { usePreviewLanguage } from '../PreviewLanguage';
 import styles from './keyforcars.module.css';
-import { BRAND } from '@/config/install';
+import WorkshopDemandPanel from './WorkshopDemandPanel';
+import { BRAND, IS_KEYFORCARS } from '@/config/install';
 
 const STATUS: Record<ReorderStatus, { label: string; className: string }> = {
   order: { label: 'Nu bestellen', className: 'statusOrder' },
@@ -57,6 +58,7 @@ export default function StockReorder({ state, catalog, incoming = {} }: { state:
   );
 
   return (
+    <>
     <section className={`${styles.panel} ${styles.reorder}`} aria-labelledby="stock-reorder-title" id="bestelvoorstel">
       <div className={styles.reportToolbar}>
         <div className={styles.sectionHeading}>
@@ -125,5 +127,8 @@ export default function StockReorder({ state, catalog, incoming = {} }: { state:
       </button>}
       <p className={styles.muted}>{t('Verwacht = laatste telling plus verkopen, uitgiftes en ontvangsten zonder locatie sinds die telling. Bestelpunt = verbruik tijdens levertijd en veiligheidsmarge, minimaal de minimumvoorraad.')}</p>
     </section>
+    {/* What the workshop calendar asks for, next to the count: KeyForCars only (the calendar import is theirs). */}
+    {IS_KEYFORCARS && <WorkshopDemandPanel lines={lines} days={settings.leadDays + settings.coverDays} articles={articles} demo={demoMode} />}
+    </>
   );
 }
