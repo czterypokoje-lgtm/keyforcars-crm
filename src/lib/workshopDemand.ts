@@ -38,12 +38,17 @@ export interface DemandProduct {
   articles: string[];
 }
 
+/** A loose key blade, by its name. */
+export const BLADE = /sleutelbaard|key ?blade|\bblade\d*\b|\bbaard\b/i;
+
 /**
  * Key, shell, or nothing the workshop puts in a customer's hand (software,
  * cables, lock picks, garage remotes, loose circuit boards).
  */
-export function productStyle(product: Pick<DemandProduct, 'kind' | 'specs'>): ProductStyle | null {
+export function productStyle(product: Pick<DemandProduct, 'kind' | 'specs'> & { name?: string }): ProductStyle | null {
   const spec = (name: string) => product.specs.find(([key]) => key === name)?.[1] ?? '';
+  // A loose key blade is filed as a key in the catalogue; it is a part of one, no job is done with it alone.
+  if (product.name && BLADE.test(product.name)) return null;
   if (product.kind === 'Behuizing') return 'shell';
   const remoteType = spec('Remote Key Type');
   if (/alarm|garage|pcb/i.test(remoteType)) return null;

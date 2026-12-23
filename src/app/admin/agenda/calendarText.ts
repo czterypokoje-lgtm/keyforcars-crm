@@ -74,6 +74,8 @@ const nl = {
     hint: 'Gekozen onderdelen worden bij het opslaan gereserveerd en bij "Afgerond" van de voorraad afgeboekt als verkoop.',
     plateNotFound: 'Kenteken niet gevonden bij de RDW.', plateInvalid: 'Kenteken lijkt niet te kloppen.', plateUnavailable: 'RDW nu niet bereikbaar; vul merk en model zelf in.',
     notReserved: (items: string) => `Afspraak gemaakt, maar niet gereserveerd: ${items}`, total: 'Totaal',
+    suggestedTitle: 'Artikelen voor deze auto', noneListed: 'Voor deze auto staat geen artikel in de artikellijst.',
+    suggestedHint: 'Wat het CRM nu voor deze auto zou voorstellen. Welk onderdeel toen is gebruikt, staat niet in de agenda.',
   },
 };
 
@@ -151,6 +153,8 @@ const en: typeof nl = {
     hint: 'Chosen parts are reserved when saved and booked out of stock as a sale on "Completed".',
     plateNotFound: 'Plate not found at the RDW.', plateInvalid: 'The plate does not look right.', plateUnavailable: 'RDW unreachable; enter make and model yourself.',
     notReserved: (items) => `Appointment created, but not reserved: ${items}`, total: 'Total',
+    suggestedTitle: 'Items for This Car', noneListed: 'No item is listed for this car.',
+    suggestedHint: 'What the CRM would suggest for this car today. Which part was used then is not in the calendar.',
   },
 };
 

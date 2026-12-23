@@ -43,6 +43,7 @@ test('a product is a key, a shell, or nothing the workshop hands over', () => {
   assert.equal(productStyle(PRODUCTS[6]), null); // a garage remote
   assert.equal(productStyle({ kind: '', specs: [['Transponder Key Style', 'Motorbike TK']] }), null);
   assert.equal(productStyle({ kind: '', specs: [['Remote Style', 'Flip'], ['Keyless Go', 'No']] }), 'remote');
+  assert.equal(productStyle({ name: 'Ford HU101 Key Blade', kind: 'Sleutel / afstandsbediening', specs: [] }), null);
 });
 
 test('products are filed under the cars they fit, read like the calendar reads a car', () => {

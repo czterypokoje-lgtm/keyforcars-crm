@@ -106,6 +106,71 @@ export function PartsPicker({ text, plate, car, service, onCar, onPick }: {
   );
 }
 
+/**
+ * The same suggestion for a line that was imported from Google Calendar: what
+ * is listed for its car, to read. Nothing can be picked: an imported line is
+ * no appointment and holds no stock.
+ */
+export function SuggestedParts({ text, plate, car, service }: {
+  text: CalendarText; plate: string | null; car: { make: string; model: string; year: number | null } | null; service?: string;
+}) {
+  const t = text.parts;
+  const [state, setState] = useState<{ parts: Part[]; car: Car | null; message: string } | null>(null);
+  const make = car?.make ?? '';
+  const model = car?.model ?? '';
+  const year = car?.year ?? null;
+
+  useEffect(() => {
+    let live = true;
+    const ask = async (params: Record<string, string>) => {
+      const response = await fetch(`/api/admin/workshop/parts?${new URLSearchParams(service ? { ...params, service } : params)}`, { cache: 'no-store' });
+      const body = await response.json().catch(() => null);
+      return response.ok && body ? body as { status: string; car: Car | null; parts: Part[] } : null;
+    };
+    (async () => {
+      const byCar = make && model ? { make, model, ...(year ? { year: String(year) } : {}) } : null;
+      let answer = plate ? await ask({ plate }) : null;
+      // A plate the RDW does not know (or cannot be asked for now): the car as the line names it.
+      if ((!answer || answer.status !== 'ok') && byCar) answer = await ask(byCar);
+      if (!live) return;
+      if (!answer) setState({ parts: [], car: null, message: text.errors.service_error });
+      else setState({ parts: answer.parts, car: answer.car, message: answer.status !== 'ok' ? t.plateNotFound : answer.parts.length ? '' : t.noneListed });
+    })().catch(() => { if (live) setState({ parts: [], car: null, message: text.errors.service_error }); });
+    return () => { live = false; };
+  }, [plate, make, model, year, service, t.plateNotFound, t.noneListed, text.errors.service_error]);
+
+  return (
+    <div className="grid gap-1.5" data-testid="suggested-parts">
+      <div className="text-sm font-medium">{t.suggestedTitle}</div>
+      {!state && <p className="text-muted-foreground text-xs">{text.loading}</p>}
+      {state?.car && <p className="text-muted-foreground text-xs">{[state.car.make, state.car.model, state.car.year || null].filter(Boolean).join(' ')}</p>}
+      {state?.message && <p className="text-xs text-amber-700 dark:text-amber-400">{state.message}</p>}
+      {state && state.parts.length > 0 && (
+        <div className="max-h-56 overflow-y-auto rounded-md border">
+          <table className="w-full text-xs">
+            <thead className="bg-muted/50 sticky top-0 text-left"><tr><th className="p-1.5">Artikel</th><th className="p-1.5">{t.stock}</th></tr></thead>
+            <tbody>
+              {state.parts.map((p) => (
+                <tr key={p.code} className="border-t">
+                  <td className="p-1.5">
+                    <div className="font-medium">{p.name}</div>
+                    <div className="text-muted-foreground font-mono">{p.sku || p.code}
+                      {p.verdict && <span className={`ml-1.5 rounded px-1 font-sans ${p.verdict === 'fits' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}`}>
+                        {p.verdict === 'fits' ? t.fits : t.check}</span>}
+                    </div>
+                  </td>
+                  <td className={`p-1.5 tabular-nums ${p.available > 0 ? '' : 'text-destructive'}`}>{p.available}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-muted-foreground text-xs">{t.suggestedHint}</p>
+    </div>
+  );
+}
+
 export function PartLines({ text, lines, onChange }: { text: CalendarText; lines: PickedLine[]; onChange: (lines: PickedLine[]) => void }) {
   const t = text.parts;
   if (!lines.length) return null;
