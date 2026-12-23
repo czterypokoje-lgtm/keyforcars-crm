@@ -179,6 +179,13 @@
 .reorderAction { display: grid; gap: 4px; justify-items: end; text-align: right; font-size: .84rem; font-variant-numeric: tabular-nums; }
 .reorderAction small { color: var(--muted-foreground); font-size: .76rem; }
 .reorderStatus { border-radius: 30px; padding: 3px 8px; font-size: .72rem; font-weight: 700; white-space: nowrap; }
+.reorderStats small { font-size: .72rem; opacity: .8; }
+.demandList li { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.demandPart { font-weight: 400; color: var(--muted-foreground); }
+.demandFits { font-size: .8rem; }
+.demandFits summary { cursor: pointer; color: var(--muted-foreground); padding: 2px 0; }
+.demandFits ul { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.demandFits ul li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 6px 0 0; border-top: 1px dashed var(--border); }
 .statusOrder { background: #fde4e1; color: #8c1d12; }
 .statusSoon { background: #fff2ce; color: #664400; }
 .statusUncounted { background: #ece6fb; color: #4a2b8f; }
@@ -222,6 +229,8 @@
   .moveMetrics { justify-content: start; }
   .reorderList li { grid-template-columns: 44px minmax(0, 1fr); }
   .reorderAction { grid-column: 2; justify-items: start; text-align: left; }
+  .demandList li { grid-template-columns: minmax(0, 1fr); }
+  .demandList .reorderAction { grid-column: 1; }
   .bookingFooter button { width: 100%; }
 }
 
