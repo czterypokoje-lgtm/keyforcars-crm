@@ -164,6 +164,28 @@ export async function listExternalEvents(fromIso: string, toIso: string): Promis
   return data as WorkshopExternalEvent[];
 }
 
+/**
+ * Every imported calendar line, oldest first, with only what the history needs
+ * (when, and the line as typed), from `sinceIso` on when given. Read in pages:
+ * the calendar holds some twelve thousand lines. A database without 0147 gives
+ * an empty list.
+ */
+export async function listExternalEventLines(sinceIso?: string): Promise<{ starts_at: string; title: string }[]> {
+  const lines: { starts_at: string; title: string }[] = [];
+  for (let from = 0; from < 200_000; from += 1000) {
+    let query = db().from('kfc_workshop_external_event').select('starts_at, title');
+    if (sinceIso) query = query.gte('starts_at', sinceIso);
+    const { data, error } = await query.order('starts_at').order('id').range(from, from + 999);
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') return [];
+      fail(error, 'external event lines');
+    }
+    lines.push(...(data as { starts_at: string; title: string }[]));
+    if (!data || data.length < 1000) break;
+  }
+  return lines;
+}
+
 /*
  * Bringing the Google Calendar entries up to date from a fresh export
  * (POST /api/admin/workshop/external-events). One import is: note the time it
