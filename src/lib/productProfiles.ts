@@ -134,6 +134,11 @@ export function bladeUsers(sku: string): string[] {
     .map((profile) => profile.sku);
 }
 
+/** The whole catalogue, for work that goes over every product (the workshop demand). */
+export function allProfiles(): readonly ProductProfileData[] {
+  return profiles().all;
+}
+
 export function profileCount() {
   const { all } = profiles();
   return { total: all.length, withFits: all.filter((profile) => profile.fits.length).length, withEan: all.filter((profile) => profile.ean.length).length };

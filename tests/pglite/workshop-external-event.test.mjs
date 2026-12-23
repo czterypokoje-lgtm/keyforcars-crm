@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { freshDb } from './harness.mjs';
-import { parseIcs, toRows, toSqlFiles } from '../../scripts/kfc-google-calendar-sql.mjs';
+import { cleanupSql, parseIcs, toRows, toSqlFiles } from '../../scripts/kfc-google-calendar-sql.mjs';
 
 const setup = () => freshDb({ plus: ['0147_kfc_workshop_external_event.sql'] });
 const ics = (...events) => ['BEGIN:VCALENDAR', ...events.flatMap((e) => ['BEGIN:VEVENT', ...e, 'END:VEVENT']), 'END:VCALENDAR'].join('\r\n');
@@ -30,6 +30,56 @@ test('the generated SQL loads, and running it again updates the rows instead of 
     const rows = await entries(db);
     assert.equal(rows.length, 2, 'no duplicate, and an entry missing from a later file stays');
     assert.equal(rows.find((r) => r.external_uid === 'g1').title, '16 uur seat alhambra');
+  } finally { await db.close(); }
+});
+
+test('the closing file removes what a newer export no longer holds, and nothing when a file was skipped', async () => {
+  const db = await setup();
+  const wait = () => new Promise((done) => setTimeout(done, 15));
+  const uids = async () => (await entries(db)).map((r) => r.external_uid);
+  const event = (uid, hour = 13) => [`UID:${uid}`, `DTSTART:20260710T${hour}0000Z`, `DTEND:20260710T${hour}4500Z`, `SUMMARY:regel ${uid}`];
+  try {
+    for (const sql of sqlFor(ics(event('g1'), event('g2'), event('g3')))) await db.pg.exec(sql);
+    await wait();
+
+    // A newer export: g2 was deleted in Google, g4 is new, g1 moved an hour.
+    const newer = toRows(parseIcs(ics(event('g1', 14), event('g3'), event('g4'))), '20271231').rows;
+    const since = new Date().toISOString();
+    await wait();
+    const files = toSqlFiles(newer, 2);
+    assert.equal(files.length, 2);
+
+    // Only the first file has run: the closing file must refuse and leave everything.
+    await db.pg.exec(files[0]);
+    await assert.rejects(db.pg.exec(cleanupSql(newer.length, since)), /Not every file of this export has run: 2 of 3 rows/);
+    assert.deepEqual((await uids()).sort(), ['g1', 'g2', 'g3', 'g4'], 'nothing removed: g2 is still there');
+    assert.match((await entries(db)).find((r) => r.external_uid === 'g1').starts_at, / 13:00:00/, 'g1 is in the file that has not run yet');
+
+    await db.pg.exec(files[1]);
+    await db.pg.exec(cleanupSql(newer.length, since));
+    assert.deepEqual((await uids()).sort(), ['g1', 'g3', 'g4'], 'g2 is gone, g4 is new');
+    assert.match((await entries(db)).find((r) => r.external_uid === 'g1').starts_at, / 14:00:00/);
+
+    // Running the closing file again is harmless.
+    await db.pg.exec(cleanupSql(newer.length, since));
+    assert.equal((await entries(db)).length, 3);
+  } finally { await db.close(); }
+});
+
+test('the closing file stops when a large share would go, until someone allows it', async () => {
+  const db = await setup();
+  try {
+    const old = Array.from({ length: 30 }, (_, i) => [`UID:old${i}`, 'DTSTART:20260710T130000Z', 'DTEND:20260710T134500Z', `SUMMARY:oud ${i}`]);
+    for (const sql of sqlFor(ics(...old))) await db.pg.exec(sql);
+    await new Promise((done) => setTimeout(done, 15));
+    const since = new Date().toISOString();
+    await new Promise((done) => setTimeout(done, 15));
+    for (const sql of sqlFor(ics(['UID:b1', 'DTSTART;VALUE=DATE:20260730', 'SUMMARY:verjaardag']))) await db.pg.exec(sql);
+
+    await assert.rejects(db.pg.exec(cleanupSql(1, since)), /30 entries are no longer in the export/);
+    assert.equal((await entries(db)).length, 31);
+    await db.pg.exec(cleanupSql(1, since).replace('allow_many constant boolean := false;', 'allow_many constant boolean := true;'));
+    assert.deepEqual((await entries(db)).map((r) => r.external_uid), ['b1']);
   } finally { await db.close(); }
 });
 
