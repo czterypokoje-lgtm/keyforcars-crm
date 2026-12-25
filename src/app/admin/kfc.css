@@ -276,6 +276,18 @@ body.kfc-shell {
 .kfc-workspace { background: #f7f8fa; }
 .kfc-shell [data-variant="inset"] ~ .kfc-workspace { border: 1px solid var(--border); }
 .kfc-toolbar { background: var(--card); border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0; }
+/*
+ * position: sticky inside the Studio shell.
+ *
+ * The public site's globals.css puts overflow-x: hidden on both <html> and
+ * <body>. With both set, <body> becomes a scroll container of its own that
+ * never scrolls, and everything sticky inside it sticks to that instead of to
+ * the window: the lead panel stayed at the top of the page while the list was
+ * scrolled, and so did every sticky table header and day column. `clip` cuts
+ * the same sideways overflow without making <body> a scroll container.
+ */
+body:has(.kfc-shell) { overflow-x: clip; }
+
 .kfc-content { width: 100%; max-width: 1600px; margin-inline: auto; }
 .kfc-shell [data-sidebar="menu-button"][data-active="true"],
 .kfc-shell [data-sidebar="menu-sub-button"][data-active="true"] {

@@ -6,6 +6,7 @@ import { getBrandLogo } from '@/lib/brandLogos';
 import styles from './leads.module.css';
 import Link from 'next/link';
 import { waLink } from '@/lib/whatsapp';
+import { sourceLabel } from './_components/labels';
 import { PageHead, Badge } from '../_ui';
 import { MoreHorizontal, Phone, MessageCircle, UserPlus, CheckSquare, MapPin, Check, X, AlertTriangle, Loader2 } from 'lucide-react';
 
@@ -176,6 +177,10 @@ function LeadDetailDrawer({ lead, onClose }: { lead: LeadRow; onClose: () => voi
             <div className={styles.drawerPrice}>{lead.quoted_price ? `€${lead.quoted_price}` : (lead.sale_price ? `€${lead.sale_price}` : 'Prijs onbekend')}</div>
             <div className={styles.drawerPriceSub}>Geschatte waarde</div>
           </div>
+          {/* onClose was passed in and never used: on a phone the sheet covers the list and could not be put away. */}
+          <button type="button" className={styles.drawerClose} aria-label="Sluiten" title="Sluiten (Esc)" onClick={onClose}>
+            <X size={16} />
+          </button>
         </div>
         <div style={{fontSize: '13px', fontWeight: 600, color: 'var(--crm-ink)', marginBottom: '8px'}}>{lead.service || 'Geen service opgegeven'}</div>
         <div className={styles.rowLocation} style={{marginBottom: '12px'}}>
@@ -318,6 +323,16 @@ export default function LeadsTable({ rows, staleBefore, repeats }: { rows: LeadR
 
   const statusOf = (row: LeadRow) => statusOverride[row.id] ?? row.status;
 
+  /* Escape puts the panel away, like every other panel in the CRM. */
+  useEffect(() => {
+    if (!selectedLead) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !(e.target as HTMLElement | null)?.closest('input, textarea, select')) setSelectedLead(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedLead]);
+
   async function triage(row: LeadRow, status: string) {
     const previous = statusOf(row);
     if (previous === status) return;
@@ -376,7 +391,7 @@ export default function LeadsTable({ rows, staleBefore, repeats }: { rows: LeadR
 
                 <div className={styles.rowPrice}>
                   <span>{row.quoted_price ? `€${row.quoted_price}` : (row.sale_price ? `€${row.sale_price}` : '—')}</span>
-                  <div style={{fontSize: '11px', color: 'var(--crm-muted)', fontWeight: 400}}>{row.source || 'Website'}</div>
+                  <div style={{fontSize: '11px', color: 'var(--crm-muted)', fontWeight: 400}}>{sourceLabel(row.source)}</div>
                 </div>
 
                 <div className={styles.rowStatus}>
