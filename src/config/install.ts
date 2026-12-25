@@ -41,6 +41,15 @@ export const STUDIO_UI = IS_KEYFORCARS || process.env.CRM_UI === 'studio';
  */
 export const WAREHOUSE = IS_KEYFORCARS || process.env.CRM_WAREHOUSE === '1';
 
+/**
+ * Gesprekken v2: the work queue (one row per customer, longest wait first)
+ * and the lead pipeline board. Off unless the deployment sets CRM_INBOX=v2,
+ * and only after migration 0180 is in its database; without the variable
+ * /admin/gesprekken is the screen it always was. Fixed at build time like
+ * CRM_UI, so a redeploy is needed to change it.
+ */
+export const INBOX_V2 = process.env.CRM_INBOX === 'v2';
+
 export const BRAND = IS_KEYFORCARS
   ? { name: 'KeyForCars', crm: 'KeyForCars CRM', staff: 'Alleen voor medewerkers van KeyForCars.' }
   : { name: 'Autosleutel24', crm: 'Autosleutel24 CRM', staff: 'Alleen voor medewerkers en monteurs van Autosleutel24.' };
