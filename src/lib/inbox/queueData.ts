@@ -9,7 +9,7 @@ import { buildQueue, type CallRow, type Contact, type JobRow, type LeadRow, type
  * Gesprekken v2: the reads behind the screen.
  *
  * Every query here runs on the caller's own session client, so the RLS
- * policies (0105, 0160, 0003, 0047, 0049) decide what exists. The one
+ * policies (0105, 0180, 0003, 0047, 0049) decide what exists. The one
  * exception is the staff list, for the reason given at listOfficeStaff.
  */
 
@@ -28,10 +28,10 @@ export interface Staff {
   name: string;
 }
 
-/** Thrown when the database has no inbox_queue(): the flag is on but migration 0160 is not applied. */
+/** Thrown when the database has no inbox_queue(): the flag is on but migration 0180 is not applied. */
 export class InboxMigrationMissing extends Error {
   constructor() {
-    super('Migratie 0160_inbox_v2.sql is nog niet uitgevoerd op deze database.');
+    super('Migratie 0180_inbox_v2.sql is nog niet uitgevoerd op deze database.');
     this.name = 'InboxMigrationMissing';
   }
 }

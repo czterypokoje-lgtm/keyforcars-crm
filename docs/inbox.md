@@ -235,14 +235,14 @@ Beheer:
 
 ## Gesprekken v2 en pipeline (`CRM_INBOX=v2`)
 
-Status: gebouwd op branch `claude/inbox-v2`, migratie `0160_inbox_v2.sql`. Staat uit tot de
+Status: gebouwd op branch `claude/inbox-v2`, migratie `0180_inbox_v2.sql`. Staat uit tot de
 deployment `CRM_INBOX=v2` krijgt (build-time, dus opnieuw deployen). Zonder die variabele is
 `/admin/gesprekken` het scherm dat het was en bestaat `/admin/leads/pipeline` niet (404).
 
 Aanzetten, in deze volgorde:
 
-1. Voer `supabase/migrations/0160_inbox_v2.sql` uit en daarna `0161_inbox_queue_waiting.sql`
-   (0161 vervangt alleen de functie `inbox_queue`; het scherm werkt ook zonder, maar kan dan bij
+1. Voer `supabase/migrations/0180_inbox_v2.sql` uit en daarna `0181_inbox_queue_waiting.sql`
+   (0181 vervangt alleen de functie `inbox_queue`; het scherm werkt ook zonder, maar kan dan bij
    veel verkeer de langst wachtende klant missen en telt een mislukte verzending als antwoord). Alleen nieuwe objecten
    (`inbox_contact_state`, `inbox_notes`, functie `inbox_queue`); 0105 verandert niet, dus een
    deployment zonder de variabele kan dezelfde database blijven gebruiken.

@@ -34,7 +34,7 @@ const uuids = (value: unknown): string[] | null =>
  * when it is parked, that it is handled, an internal note, the next step.
  *
  * Nothing here reaches the customer; sending stays in /api/admin/inbox. All
- * writes use the caller's session client, so RLS (0160, 0105, 0047, 0049:
+ * writes use the caller's session client, so RLS (0180, 0105, 0047, 0049:
  * owner and kantoor) is the real guard.
  */
 export async function POST(request: Request) {

@@ -38,7 +38,7 @@ export async function InboxPage({ operator, lead }: { operator: CrmUser; lead?: 
         <b>{loaded.missing ? 'Gesprekken v2 is nog niet klaar voor gebruik' : 'Kon de gesprekken niet laden'}</b>
         {loaded.missing ? (
           <>
-            Voer eerst <code>supabase/migrations/0160_inbox_v2.sql</code> uit op deze database, of haal <code>CRM_INBOX=v2</code> weg om het oude scherm terug te krijgen.
+            Voer eerst <code>supabase/migrations/0180_inbox_v2.sql</code> uit op deze database, of haal <code>CRM_INBOX=v2</code> weg om het oude scherm terug te krijgen.
           </>
         ) : (
           'Probeer het opnieuw. Blijft dit zo, kijk dan in de serverlog.'

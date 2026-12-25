@@ -75,7 +75,7 @@ export async function loadPipeline(db: SupabaseClient): Promise<{ cards: Pipelin
     db.from('leads').select(COLS).in('status', ['new', 'qualified', 'contacted']).is('retracted_at', null).gte('created_at', openSince).order('created_at', { ascending: false }).limit(400),
     db.from('leads').select(COLS).eq('status', 'sold').is('retracted_at', null).gte('sold_at', closedSince).order('sold_at', { ascending: false }).limit(100),
     db.from('leads').select(COLS).eq('status', 'rejected').is('retracted_at', null).gte('updated_at', closedSince).order('updated_at', { ascending: false }).limit(100),
-    /* Without migration 0160 this fails and the board simply shows no waits. */
+    /* Without migration 0180 this fails and the board simply shows no waits. */
     db.rpc('inbox_queue', { p_limit: 500 }),
     db.from('agent_conversations').select('phone').not('channel', 'in', '(extern,leeg)').order('created_at', { ascending: false }).limit(300),
   ]);

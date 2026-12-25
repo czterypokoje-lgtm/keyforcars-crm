@@ -109,7 +109,7 @@ export interface ThreadLite {
   status: 'open' | 'closed';
   last_message_at: string;
   last_outbound_at: string | null;
-  /** Our last reply that went out (0161); absent on a database that only has 0160. */
+  /** Our last reply that went out (0181); absent on a database that only has 0180. */
   answered_at?: string | null;
   waiting_since: string | null;
 }

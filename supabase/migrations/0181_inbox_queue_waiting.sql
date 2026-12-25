@@ -1,5 +1,5 @@
 /*
- * Gesprekken v2: two faults in inbox_queue() (0160), found in review.
+ * Gesprekken v2: two faults in inbox_queue() (0180), found in review.
  *
  * 1. It returned the threads with the newest last message. The customer who
  *    has waited longest is the one with the oldest, so in a busy fortnight

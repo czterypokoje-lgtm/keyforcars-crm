@@ -5,8 +5,9 @@
  * Additive only. Nothing in 0105 changes, so a deployment that still shows the
  * old screen can share this database: it never reads these objects.
  *
- * Numbered 0160 on purpose. The KeyForCars repository already uses 0147-0156
- * for its own migrations and this file has to apply there under the same name.
+ * Numbered 0180 on purpose: the same file has to apply under the same name in
+ * the Autosleutel24 and the KeyForCars repositories, and the KeyForCars lines
+ * already use everything up to 0168 (0160 and 0161 there are invoice work).
  */
 
 /*

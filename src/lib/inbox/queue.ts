@@ -17,7 +17,7 @@ export type Bucket = 'wacht' | 'klant' | 'snooze' | 'klaar';
 export type Kind = 'leads' | 'webshop' | 'overig' | 'systeem';
 export type View = 'wacht' | 'mijn' | 'vrij' | 'klant' | 'snooze' | 'klaar' | 'nakijken' | 'alles' | 'systeem';
 
-/** One row of public.inbox_queue() (migration 0160). */
+/** One row of public.inbox_queue() (migration 0180). */
 export interface ThreadRow {
   id: string;
   channel: 'whatsapp' | 'email' | 'form';
@@ -40,8 +40,8 @@ export interface ThreadRow {
   draft_body: string | null;
   /**
    * When our last reply actually went out (sent, delivered or read), from
-   * migration 0161. last_outbound_at is also set by a send that failed, which
-   * is not an answer. Absent on a database that only has 0160.
+   * migration 0181. last_outbound_at is also set by a send that failed, which
+   * is not an answer. Absent on a database that only has 0180.
    */
   answered_at?: string | null;
 }
@@ -203,7 +203,7 @@ const ms = (iso: string | null | undefined): number => {
   return Number.isNaN(n) ? Number.NEGATIVE_INFINITY : n;
 };
 const iso = (n: number) => new Date(n).toISOString();
-/** Our last real answer on a thread; falls back to last_outbound_at before migration 0161. */
+/** Our last real answer on a thread; falls back to last_outbound_at before migration 0181. */
 const answered = (t: ThreadRow) => ms(t.answered_at !== undefined ? t.answered_at : t.last_outbound_at);
 
 const CALL_CHANNELS: Record<string, Channel> = { phone: 'phone', whatsapp: 'wabot', webchat: 'webchat', sms: 'sms' };
