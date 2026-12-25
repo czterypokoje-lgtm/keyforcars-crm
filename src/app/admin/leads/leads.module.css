@@ -143,6 +143,22 @@
   margin-bottom: var(--sp-2);
 }
 
+.drawerClose {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -6px 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--crm-muted);
+  cursor: pointer;
+}
+.drawerClose:hover { background: var(--crm-sunk); color: var(--crm-ink); }
+.drawerClose:focus-visible { outline: 2px solid var(--crm-accent); outline-offset: 1px; }
+
 .drawerCar {
   font-size: var(--fs-md, 15px);
   font-weight: var(--fw-bold);

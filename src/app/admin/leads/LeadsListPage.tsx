@@ -351,7 +351,7 @@ export default async function LeadsListPage({
         </div>
 
         <button type="submit" className={styles.btnSecondary} style={{flex: 'none', padding: '6px 16px', height: 'auto'}}>
-          Ara
+          Zoek
         </button>
 
         {/*

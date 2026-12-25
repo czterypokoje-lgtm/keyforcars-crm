@@ -4,11 +4,12 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { PageHead, Empty, Notice } from '../_ui';
 import { toE164NL } from '@/lib/phone';
 import ConversationConsole, { type Conversation } from './ConversationConsole';
-import { STUDIO_UI } from '@/config/install';
+import { INBOX_V2, STUDIO_UI } from '@/config/install';
 import { listThreads } from '@/lib/inbox/store';
 import { replyChannel } from '@/lib/inbox/send';
 import { withinServiceWindow } from '@/lib/inbox/whatsapp';
 import { Chat } from './_components/chat';
+import { InboxPage } from './_v2/InboxPage';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,8 +31,10 @@ const requestNow = () => Date.now();
  * against columns that are already indexed, and doing it in the browser would
  * mean shipping every lead and job to the page to find two of them.
  */
-export default async function GesprekkenPage() {
+export default async function GesprekkenPage({ searchParams }: { searchParams: Promise<{ lead?: string }> }) {
   const operator = await requireOfficeUser('/admin/gesprekken');
+  // Gesprekken v2 (CRM_INBOX=v2): the work queue. Everything below is the screen as it was.
+  if (INBOX_V2) return <InboxPage operator={operator} lead={(await searchParams).lead} />;
   const supabase = await createSupabaseServerClient();
 
   const { data, error } = await supabase

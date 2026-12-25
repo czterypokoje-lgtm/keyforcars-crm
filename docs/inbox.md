@@ -170,3 +170,45 @@ Beheer:
   berichten met AI-ondersteuning worden beantwoord. Bewaartermijn nog niet geautomatiseerd:
   een nachtelijke cron die gesloten threads ouder dan 12 maanden verwijdert is tien regels,
   zodra je de termijn kiest.
+
+## Gesprekken v2 en pipeline (`CRM_INBOX=v2`)
+
+Status: gebouwd op branch `claude/inbox-v2`, migratie `0180_inbox_v2.sql`. Staat uit tot de
+deployment `CRM_INBOX=v2` krijgt (build-time, dus opnieuw deployen). Zonder die variabele is
+`/admin/gesprekken` het scherm dat het was en bestaat `/admin/leads/pipeline` niet (404).
+
+Aanzetten, in deze volgorde:
+
+1. Voer `supabase/migrations/0180_inbox_v2.sql` uit en daarna `0181_inbox_queue_waiting.sql`
+   (0181 vervangt alleen de functie `inbox_queue`; het scherm werkt ook zonder, maar kan dan bij
+   veel verkeer de langst wachtende klant missen en telt een mislukte verzending als antwoord). Alleen nieuwe objecten
+   (`inbox_contact_state`, `inbox_notes`, functie `inbox_queue`); 0105 verandert niet, dus een
+   deployment zonder de variabele kan dezelfde database blijven gebruiken.
+2. Zet `CRM_INBOX=v2` op de deployment en deploy opnieuw.
+3. Terug: haal de variabele weg en deploy opnieuw. De tabellen mogen blijven staan.
+
+Wat er anders is:
+
+- **Eén rij per klant.** Threads en assistentgesprekken met hetzelfde nummer of e-mailadres zijn
+  één rij met één tijdlijn (`src/lib/inbox/queue.ts`, getest in `tests/unit/inbox-queue.test.mjs`).
+- **Wacht op ons**, langst wachtend bovenaan. De klok start bij het eerste bericht na ons laatste
+  verzonden antwoord; een mislukte verzending telt niet als antwoord. Een niet-geslaagd
+  assistentgesprek wacht 3 dagen op terugbellen. Een bericht dat 14 dagen onbeantwoord is, verlaat
+  de wachtrij en staat onder Afgehandeld met het label "Niet beantwoord".
+- **Snooze** houdt een gesprek vast tot het gekozen moment. Schrijft de klant eerder, dan vervalt
+  de snooze. Loopt hij af zonder reactie, dan komt het gesprek als herinnering terug in de wachtrij.
+- **Afhandelen** sluit de open threads van de klant (zoals het oude scherm) en legt het moment
+  vast; een nieuw bericht heropent het gesprek via de bestaande webhooks.
+- **Toewijzen, interne notities, volgende stap.** Een notitie bij een klant met lead gaat naar
+  `lead_notes`, anders naar `inbox_notes`. De volgende stap is de open `lead_followup`-taak (0123),
+  dezelfde die Leadopvolging toont.
+- **Pipeline** (`/admin/leads/pipeline`): kolommen komen uit de bestaande statussen
+  (`src/lib/leadPipeline.ts`); Ingepland is een lead met een niet-geannuleerde klus. Verplaatsen
+  stuurt dezelfde PATCH als de knoppen in de leadlijst; Verkocht vraagt het bedrag.
+- De lijst wordt elke 20 seconden opnieuw gelezen zolang het tabblad zichtbaar is (geen websocket).
+
+Niet in deze versie: WhatsApp-sjabloonberichten buiten het 24-uursvenster (het scherm biedt dan
+bellen of WhatsApp openen), media uit WhatsApp, pushmeldingen.
+
+Zonder database bekijken: `CRM_PREVIEW=1 CRM_INBOX=v2 CRM_UI=studio npx next dev` toont beide
+schermen met voorbeeldgegevens; er wordt niets opgeslagen.
