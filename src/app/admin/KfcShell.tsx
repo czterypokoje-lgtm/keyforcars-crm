@@ -24,7 +24,7 @@ import { Separator } from '@/components/ui/separator';
 import { StaffChat } from './StaffChat';
 import { LanguageToggle, usePreviewLanguage } from './PreviewLanguage';
 import type { CrmRole } from '@/lib/crmSession';
-import { BRAND, IS_KEYFORCARS, WAREHOUSE, installServes } from '@/config/install';
+import { BRAND, IS_KEYFORCARS, WAREHOUSE, installServes, INBOX_V2 } from '@/config/install';
 import { MONTEUR_NAV, OFFICE_NAV, reportLinks, type NavItem } from './AdminNav';
 import MobileTabBar from './MobileTabBar';
 import styles from './admin.module.css';
@@ -93,6 +93,8 @@ const GROUPS: Group[] = [
     label: 'Kantoor',
     items: [
       { label: 'Leads', icon: Inbox, href: '/admin/leads', office: true },
+      // Gesprekken v2 (CRM_INBOX=v2): the work queue gets its own entry; without the flag the menu is as it was.
+      ...(INBOX_V2 ? [{ label: 'Gesprekken', icon: MessagesSquare, href: '/admin/gesprekken', office: true }] : []),
       { label: 'Agentcentrum', icon: AudioLines, office: true, children: [
         { label: 'Spraakgesprekken', href: '/admin/bot-conversations?channel=phone' },
         { label: 'WhatsApp-gesprekken', href: '/admin/bot-conversations?channel=whatsapp' },
